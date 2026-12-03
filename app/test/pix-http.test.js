@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
+import { createHmac } from 'node:crypto';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -12,6 +13,7 @@ import { hashPassword } from '../lib/auth.js';
 async function fixture(t, behavior) {
   const dataDir = mkdtempSync(join(tmpdir(), 'f1w-pix-http-'));
   const calls = [];
+  const webhookSecret = 'fixture-webhook-secret';
   let payoutCalls = 0;
   const pixClient = {
     async createCharge(input) {
@@ -20,7 +22,7 @@ async function fixture(t, behavior) {
     },
     async createPayout() { payoutCalls++; throw new Error('Payout must remain disabled'); },
   };
-  const options = { dataDir, now: () => new Date('2026-11-05T15:00:00Z'), sandbox: false, pixClient, publicBaseUrl: 'https://app.example.test', resetLogger() {} };
+  const options = { dataDir, now: () => new Date('2026-11-05T15:00:00Z'), sandbox: false, pixClient, webhookSecret, publicBaseUrl: 'https://app.example.test', resetLogger() {} };
   let app, base;
   async function start() {
     app = createApp(options);
@@ -32,7 +34,14 @@ async function fixture(t, behavior) {
   await start();
   t.after(async () => { await stop(); rmSync(dataDir, { recursive: true, force: true }); });
   async function request(path, { method = 'GET', body, cookie, headers = {} } = {}) {
-    const response = await fetch(base + path, { method, headers: { ...(body === undefined ? {} : { 'content-type': 'application/json' }), ...(cookie ? { cookie } : {}), ...headers }, body: body === undefined ? undefined : JSON.stringify(body) });
+    const raw = body === undefined ? undefined : JSON.stringify(body);
+    const webhookHeaders = {};
+    if (path.startsWith('/api/webhooks/pix/') && raw !== undefined) {
+      const timestamp = String(Math.floor(Date.now() / 1000));
+      webhookHeaders['x-timestamp'] = timestamp;
+      webhookHeaders['x-signature'] = 'sha256=' + createHmac('sha256', webhookSecret).update(timestamp + '.' + raw).digest('hex');
+    }
+    const response = await fetch(base + path, { method, headers: { ...(raw === undefined ? {} : { 'content-type': 'application/json' }), ...(cookie ? { cookie } : {}), ...webhookHeaders, ...headers }, body: raw });
     return { status: response.status, data: await response.json(), cookie: response.headers.get('set-cookie')?.split(';')[0], headers: response.headers };
   }
   const publicSetup = await request('/api/setup', { method: 'POST', body: { name: 'Pix HTTP Admin', email: 'admin@pix-http.example', phone: '11912345678', password: 'Pix-HTTP-password-2026' } });
@@ -62,6 +71,7 @@ test('configured Pix HTTP creates a single charge and only authenticated exact-a
   assert.match(callbackToken, /^[a-f0-9]{64}$/);
   assert.ok(!JSON.stringify(issued.data).includes(callbackToken));
   const wrongPath = new URL(f.calls[0].webhookUrl).pathname.replace(callbackToken, 'a'.repeat(64));
+  assert.equal((await f.request(wrongPath, { method: 'POST', body: {}, headers: { 'x-signature': '' } })).status, 401);
   assert.equal((await f.request(wrongPath, { method: 'POST', body: {} })).status, 403);
   assert.equal((await f.notify(0, { paymentMethod: 'pix', transactionId: 'qa-http-1', amount: '40.25', status: 'PENDING' })).status, 202);
   assert.equal((await f.notify(0, { paymentMethod: 'pix', transactionId: 'qa-http-1', amount: '40.24', status: 'COMPLETED' })).status, 409);

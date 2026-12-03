@@ -5,13 +5,14 @@
   "type": "module",
   "description": "Homologacao Formula 1 World com SQLite ou PostgreSQL/Supabase Auth",
   "engines": {
-    "node": ">=24.0.0"
+    "node": "24.x"
   },
   "scripts": {
     "start": "node server.js",
     "test": "node --test --test-concurrency=1 test/*.test.js",
     "check": "node --check server.js && node --check lib/auth.js && node --check lib/engine.js && node --check lib/pix-provider.js && node --check public/app.js && node --check tools/provision-admin.js && node --check lib/postgres.js && node --check lib/engine-postgres.js && node --check lib/supabase-auth.js && node --check lib/supabase-app.js",
-    "test:postgres": "node --test --test-concurrency=1 test/postgres.test.js test/supabase-auth.test.js"
+    "test:postgres": "node --test --test-concurrency=1 test/postgres.test.js test/supabase-auth.test.js",
+    "build": "node tools/build-static.mjs"
   },
   "dependencies": {
     "pg": "^8.23.1",

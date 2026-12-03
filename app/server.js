@@ -15,13 +15,13 @@ const safe = u => {
   return rest;
 };
 
-export function createApp({ dataDir, now, sandbox = true, pixClient = null, publicBaseUrl = null, resetLogger = console.log, backend='sqlite', engine:providedEngine, auth:providedAuth, jobs=true, webhookSecret = null } = {}) {
-  if(backend==='supabase'&&(!providedEngine||!providedAuth))throw new Error('Supabase requer adapter e Auth.');
+export function createApp({ dataDir, now, sandbox = true, pixClient = null, publicBaseUrl = null, resetLogger = console.log, backend='sqlite', engine:providedEngine, auth:providedAuth, jobs=true, webhookSecret = null, allowAutomaticPayouts = false } = {}) {
   if (!sandbox && (!pixClient || !publicBaseUrl)) throw new Error('Integracao Pix real nao configurada. Somente homologacao local disponivel.');
+  if(backend==='supabase'&&(!providedEngine||!providedAuth))throw new Error('Supabase requer adapter e Auth.');
   const publicBase = publicBaseUrl ? (backend==='supabase' && /^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?\/$/.test(publicBaseUrl)?new URL(publicBaseUrl):publicHttpsUrl(publicBaseUrl)) : null;
   if (publicBase && (publicBase.pathname !== '/' || publicBase.search || publicBase.hash)) throw new Error('PUBLIC_BASE_URL deve conter somente a origem HTTPS.');
   const pixConfigured = !sandbox && Boolean(pixClient && publicBase);
-  const payoutsEnabled = pixConfigured;
+  const payoutsEnabled = pixConfigured && allowAutomaticPayouts;
   if(backend==='sqlite'){
   dataDir ??= resolve(here, sandbox ? 'data' : 'data-live');
   mkdirSync(dataDir, { recursive: true });
@@ -270,9 +270,11 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   const port = Number(process.env.PORT || 3100);
   const live = process.env.LIVE_PIX_ENABLED === 'true';
   const { createRuntimeApp } = await import('./lib/runtime.js');
-  const app = await createRuntimeApp(process.env, createApp, { jobs: true });
+  const host = process.env.HOST || '127.0.0.1';
+  const hosted = process.env.NODE_ENV === 'production' || !['127.0.0.1', '::1', 'localhost'].includes(host);
+  const app = await createRuntimeApp(process.env, createApp, { jobs: true, hosted });
   const {server}=app;
-  server.listen(port, process.env.HOST || '127.0.0.1', () => console.log(`Formula 1 World - ${live ? 'PIX REAL 2PP / SAQUES HABILITADOS' : 'HOMOLOGACAO LOCAL'}: porta ${port}`));
+  server.listen(port, host, () => console.log(`Formula 1 World - ${live ? 'PIX REAL 2PP / SAQUES HABILITADOS' : 'HOMOLOGACAO LOCAL'}: porta ${port}`));
   const stop = () => server.close(async () => {await app.close();process.exit(0);});
   process.on('SIGINT', stop);
   process.on('SIGTERM', stop);

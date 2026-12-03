@@ -1,4 +1,4 @@
-# Supabase — integração v0.3.0
+﻿# Supabase — integração v0.3.0
 
 Para o catálogo e as regras da v0.4.0, siga o [guia das migrações 006 e 007](GUIA_REGRAS_CONSOLIDADAS.md). Este README documenta a estrutura inicial e os detalhes de conexão e Auth.
 
@@ -185,7 +185,7 @@ npm.cmd test
 npm.cmd run test:postgres
 ```
 
-Os testes são descartáveis e sem credenciais reais. PostgreSQL embarcado executa migrations/RLS/triggers/fluxos; Auth e 2PP usam mocks. Veja `INTEGRATION_VALIDATION.md`. Isso não comprova conexão TCP pg, TLS/pooler, JWT/SMTP real, inspeção visual no navegador ou concorrência entre processos PostgreSQL independentes.
+Os testes são descartáveis e sem credenciais reais. PostgreSQL embarcado executa migrations/RLS/triggers/fluxos; Auth e 2PP usam mocks. Isso não comprova conexão TCP pg, TLS/pooler, JWT/SMTP real, inspeção visual no navegador ou concorrência entre processos PostgreSQL independentes.
 
 Após configurar o destino: rodar 005, conferir `/api/health` com backend supabase (consulta banco), testar cadastro/confirmar/login/logout/reset por e-mail, sessão após reinício, isolamento entre duas contas e fluxos simulados. Guardar evidências sem segredos. Não usar dinheiro real para validar.
 
@@ -202,4 +202,4 @@ Antes de commit, erro de migration reverte a transação. Depois, reversão cons
 - [Segurança da Data API](https://supabase.com/docs/guides/api/securing-your-api)
 - [Triggers PostgreSQL](https://www.postgresql.org/docs/current/sql-createtrigger.html)
 
-Referências locais: engine SQLite 0.2.1, CONTRACT, DECISOES_HOMOLOGACAO, INTEGRACAO_2PP e auditorias. `SOURCE_MANIFEST.json` registra hashes. O script `app/tools/port-postgres-engine.mjs` documenta a geração histórica do motor anterior. `BASELINE_DESIGN_0.2.1.md` preserva a proposta anterior, não o estado atual.
+O script `app/tools/port-postgres-engine.mjs` documenta a geração histórica do motor anterior.

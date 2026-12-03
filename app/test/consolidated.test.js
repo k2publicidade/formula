@@ -8,7 +8,6 @@ test('regras consolidadas: compra, dez niveis, ciclo e saque entre carteiras', a
   const {engine,user,setTime,adminExec} = await pgFixture(t,{extra:[]});
   await adminExec(readFileSync(new URL('../../supabase/006_consolidated_rules.sql', import.meta.url), 'utf8'));
   await adminExec(readFileSync(new URL('../../supabase/007_verify_consolidated.sql', import.meta.url), 'utf8'));
-  await adminExec(readFileSync(new URL('../../supabase/008_pix_live.sql', import.meta.url), 'utf8'));
   const admin = await user('admin@test.invalid','admin');
   const chain = [];
   let referrer;

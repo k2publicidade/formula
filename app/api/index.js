@@ -1,18 +1,26 @@
-import { createApp } from '../server.js';
+﻿import { createApp } from '../server.js';
 import { createRuntimeApp } from '../lib/runtime.js';
 
-// Uma instancia por funcao serverless: o pool PostgreSQL e reaproveitado
-// entre invocacoes quentes. Jobs de fundo ficam desligados (ver /api/cron).
-let appPromise = null;
+let appPromise;
 const app = () => {
-  appPromise ||= createRuntimeApp(process.env, createApp, { jobs: false }).catch(error => {
-    appPromise = null;
+  appPromise ??= createRuntimeApp(process.env, createApp, { jobs: false, hosted: true }).catch(error => {
+    appPromise = undefined;
     throw error;
   });
   return appPromise;
 };
 
 export default async function handler(request, response) {
-  const { handle } = await app();
-  return handle(request, response);
+  let runtime;
+  try {
+    runtime = await app();
+  } catch {
+    response.writeHead(503, {
+      'Content-Type': 'application/json; charset=utf-8',
+      'Cache-Control': 'no-store',
+    });
+    response.end(JSON.stringify({ error: 'Ambiente de homologacao indisponivel.' }));
+    return;
+  }
+  return runtime.handle(request, response);
 }

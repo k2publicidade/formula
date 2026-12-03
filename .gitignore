@@ -1,10 +1,10 @@
-node_modules/
-.vercel/
+﻿node_modules/
 .env*
-*.log
-*.pid
+.vercel/
 data/
 data-live/
 coverage/
-.DS_Store
-Thumbs.db
+*.log
+*.pid
+*.sqlite*
+*.zip

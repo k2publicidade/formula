@@ -8,18 +8,18 @@ const API_SECRET = 'qa-fake-api-secret-not-a-secret';
 const WEBHOOK = 'https://callback.example/api/pix/incoming/qa-token';
 const chargeInput = { amountCents: 4025, customerName: 'QA Participant', customerEmail: 'qa@example.test', customerDocument: '529.982.247-25', webhookUrl: WEBHOOK };
 const valid = data => new Response(JSON.stringify({ data: { transactionId: 'qa-tx-1', status: 'PENDING', ...data } }), { status: 200, headers: { 'content-type': 'application/json' } });
-const client = (fetchImpl, options = {}) => createTwoPPClient({ baseUrl: 'https://gateway.example', apiKey: API_KEY, apiSecret: API_SECRET, fetchImpl, ...options });
+const client = (fetchImpl, options = {}) => createTwoPPClient({ baseUrl: 'https://fixture.2pp.online', apiKey: API_KEY, apiSecret: API_SECRET, fetchImpl, ...options });
 const capture = async fn => { try { await fn(); assert.fail('Expected a provider error'); } catch (error) { assert.ok(error instanceof PixProviderError); return error; } };
 
 test('2PP charge uses documented endpoint, headers and cents-to-reais conversion', async () => {
   const requests = [];
   const api = client(async (url, options) => {
     requests.push({ url: String(url), ...options, body: JSON.parse(options.body) });
-    return valid({ qrCode: 'QA-NOT-A-PAYABLE-PIX', paymentUrl: 'https://gateway.example/pay/1', amount: '40.25' });
+    return valid({ qrCode: 'QA-NOT-A-PAYABLE-PIX', paymentUrl: 'https://fixture.2pp.online/pay/1', amount: '40.25' });
   });
   const result = await api.createCharge(chargeInput);
   assert.equal(requests.length, 1);
-  assert.equal(requests[0].url, 'https://gateway.example/api/v1/transactions/pix');
+  assert.equal(requests[0].url, 'https://fixture.2pp.online/api/v1/transactions/pix');
   assert.equal(requests[0].method, 'POST');
   assert.equal(requests[0].redirect, 'error');
   assert.deepEqual(requests[0].headers, { 'X-API-Key': API_KEY, 'X-API-Secret': API_SECRET, 'Content-Type': 'application/json' });
@@ -37,7 +37,7 @@ test('2PP payout sends CPF and preserves actual net and provider fee amounts', a
     return valid({ amount: '25.00', netAmount: '22.15', systemFee: '1.25', gatewayFee: '1.60' });
   });
   const result = await api.createPayout({ amountCents: 2500, pixKey: '529.982.247-25', customerDocument: '52998224725', webhookUrl: WEBHOOK });
-  assert.equal(request.url, 'https://gateway.example/api/v1/withdrawals/pix');
+  assert.equal(request.url, 'https://fixture.2pp.online/api/v1/withdrawals/pix');
   assert.deepEqual(request.body, { amount: 25, pixKey: '52998224725', pixKeyType: 'cpf', customerDocument: '52998224725', webhookUrl: WEBHOOK });
   assert.equal(result.amountCents, 2500);
   assert.equal(result.netAmountCents, 2215);
@@ -64,7 +64,7 @@ test('private or insecure callbacks are rejected before any provider request', a
 });
 
 test('invalid base, missing credentials and invalid amounts/customers never initiate a network request', async () => {
-  assert.throws(() => client(async () => valid(), { baseUrl: 'https://gateway.example/path' }));
+  assert.throws(() => client(async () => valid(), { baseUrl: 'https://fixture.2pp.online/path' }));
   assert.throws(() => client(async () => valid(), { apiKey: '' }));
   assert.throws(() => client(async () => valid(), { apiSecret: '  ' }));
   let calls = 0;

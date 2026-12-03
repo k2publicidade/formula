@@ -5,7 +5,7 @@ import {pgFixture} from './pg-fixture.js';
 import {createPostgresEngine} from '../lib/engine-postgres.js';
 
 test('PostgreSQL baseline, RLS, append-only e testes SQL locais',async t=>{
- const f=await pgFixture(t);
+ const f=await pgFixture(t,{extra:[]});
  await f.db.verify();
  await f.adminExec(readFileSync(new URL('../../supabase/005_verify_backend.sql',import.meta.url),'utf8'));
  await f.adminExec(readFileSync(new URL('../../supabase/tests/001_security_integrity.sql',import.meta.url),'utf8'));

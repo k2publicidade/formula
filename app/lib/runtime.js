@@ -24,8 +24,12 @@ export function pixFromEnv(env = process.env) {
   return { pixClient: createTwoPPClient({ baseUrl, apiKey, apiSecret }), webhookSecret, publicBaseUrl };
 }
 
-export async function createRuntimeApp(env = process.env, factory, { jobs = true } = {}) {
+export async function createRuntimeApp(env = process.env, factory, { jobs = true, hosted = false } = {}) {
   if (typeof factory !== 'function') throw new Error('Fabrica HTTP necessaria.');
+  if (hosted && (env.F1W_BACKEND !== 'supabase' || env.LIVE_PIX_ENABLED === 'true' ||
+      env.F1W_DATABASE_LOCAL === 'true' || !env.PUBLIC_BASE_URL?.startsWith('https://'))) {
+    throw new Error('A hospedagem exige Supabase de homologacao e origem HTTPS.');
+  }
   const backend = env.F1W_BACKEND || 'sqlite';
   if (!['sqlite', 'supabase'].includes(backend)) throw new Error('F1W_BACKEND invalido.');
   const pix = pixFromEnv(env);

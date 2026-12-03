@@ -41,7 +41,9 @@ DO $$ BEGIN
 END $$;
 
 CREATE OR REPLACE VIEW f1w.withdrawal_details WITH(security_invoker=true) AS
- SELECT w.*,p.provider_state,p.transaction_id AS provider_transaction_id,p.provider_status,p.provider_error_code,p.updated_at AS provider_updated_at,p.retry_after
+ SELECT w.id,w.user_id,w.wallet,w.gross_cents,w.fee_cents,w.net_cents,w.cpf,w.status,w.created_at,w.due_at,w.updated_at,
+        p.provider_state,p.transaction_id AS provider_transaction_id,p.provider_status,p.provider_error_code,p.updated_at AS provider_updated_at,p.retry_after,
+        w.gateway_fee
  FROM f1w.withdrawals w LEFT JOIN f1w.pix_operations p ON p.withdrawal_id=w.id;
 REVOKE ALL ON f1w.withdrawal_details FROM PUBLIC,anon,authenticated,service_role;
 GRANT SELECT ON f1w.withdrawal_details TO f1w_app;
