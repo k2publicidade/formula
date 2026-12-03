@@ -15,13 +15,13 @@ const safe = u => {
   return rest;
 };
 
-export function createApp({ dataDir, now, sandbox = true, pixClient = null, publicBaseUrl = null, resetLogger = console.log, backend='sqlite', engine:providedEngine, auth:providedAuth, jobs=true, webhookSecret = null } = {}) {
-  if(backend==='supabase'&&(!providedEngine||!providedAuth))throw new Error('Supabase requer adapter e Auth.');
+export function createApp({ dataDir, now, sandbox = true, pixClient = null, publicBaseUrl = null, resetLogger = console.log, backend='sqlite', engine:providedEngine, auth:providedAuth, jobs=true, webhookSecret = null, allowAutomaticPayouts = false } = {}) {
   if (!sandbox && (!pixClient || !publicBaseUrl)) throw new Error('Integracao Pix real nao configurada. Somente homologacao local disponivel.');
+  if(backend==='supabase'&&(!providedEngine||!providedAuth))throw new Error('Supabase requer adapter e Auth.');
   const publicBase = publicBaseUrl ? (backend==='supabase' && /^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?\/$/.test(publicBaseUrl)?new URL(publicBaseUrl):publicHttpsUrl(publicBaseUrl)) : null;
   if (publicBase && (publicBase.pathname !== '/' || publicBase.search || publicBase.hash)) throw new Error('PUBLIC_BASE_URL deve conter somente a origem HTTPS.');
   const pixConfigured = !sandbox && Boolean(pixClient && publicBase);
-  const payoutsEnabled = pixConfigured;
+  const payoutsEnabled = pixConfigured && allowAutomaticPayouts;
   if(backend==='sqlite'){
   dataDir ??= resolve(here, sandbox ? 'data' : 'data-live');
   mkdirSync(dataDir, { recursive: true });
