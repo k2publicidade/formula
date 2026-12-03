@@ -1,0 +1,11 @@
+data/
+data-live/
+.env*
+*.log
+*.pid
+node_modules/
+coverage/
+
+# Generated from the pinned Three.js dependency by npm run build.
+public/three.module.js
+public/three.core.js

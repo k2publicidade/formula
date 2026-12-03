@@ -1,0 +1,77 @@
+import {readFileSync} from 'node:fs';
+import {randomUUID} from 'node:crypto';
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import {pgFixture} from './pg-fixture.js';
+
+test('regras consolidadas: compra, dez niveis, ciclo e saque entre carteiras', async t => {
+  const {engine,user,setTime,adminExec} = await pgFixture(t,{extra:[]});
+  await adminExec(readFileSync(new URL('../../supabase/006_consolidated_rules.sql', import.meta.url), 'utf8'));
+  await adminExec(readFileSync(new URL('../../supabase/007_verify_consolidated.sql', import.meta.url), 'utf8'));
+  await adminExec(readFileSync(new URL('../../supabase/008_pix_live.sql', import.meta.url), 'utf8'));
+  const admin = await user('admin@test.invalid','admin');
+  const chain = [];
+  let referrer;
+  const act = (id, action, data) => engine.execute(id, action, {...data,requestId:randomUUID()});
+  const fund = async (id, amountCents) => {
+    const charge = await act(id,'deposit',{amountCents});
+    await act(id,'sandbox_confirm',{chargeId:charge.id});
+  };
+  const buy = (id, productId) => act(id,'purchase',{productId,wallet:'purchase'});
+  for (let i=0;i<11;i++) {
+    const account = await user('member'+i+'@test.invalid','user',referrer);
+    referrer = account.referralCode;
+    chain.push(account.id);
+  }
+  const buyer = chain.at(-1);
+  await assert.rejects(act(buyer,'deposit',{amountCents:999}));
+  for (const id of chain.slice(0,10).filter(id=>id!==chain[8])) {
+    await fund(id,1000);
+    await buy(id,'f1w-academy');
+  }
+  await fund(buyer,8000);
+  assert.equal((await engine.state(buyer)).packages.length,0);
+  await assert.rejects(act(buyer,'purchase',{productId:'f1w-alpine',wallet:'pix'}));
+  const pack = await buy(buyer,'f1w-alpine');
+  let dashboard = await engine.state(admin.id);
+  assert.equal(dashboard.products.length,10);
+  const commissions = dashboard.admin.commissions.filter(c=>c.sourcePackageId===pack.id).sort((a,b)=>a.level-b.level);
+  assert.deepEqual(commissions.map(c=>c.rateBps),[1000,800,600,400,300,100,100,100,100,100]);
+  assert.deepEqual(commissions.map(c=>c.paidCents),[400,0,240,160,120,40,40,40,40,40]);
+  assert.equal(commissions[1].lostCents,320);
+  assert.equal((await engine.state(chain[9])).packages[0].earnedCents,0);
+  assert.ok((await engine.state(chain[9])).notifications.some(n=>n.kind==='registration'));
+  await buy(buyer,'f1w-alpine');
+  setTime('2026-11-06T15:00:00Z');
+  await engine.processDue();
+  const state = await engine.state(buyer);
+  assert.equal(state.wallets.dividends,560);
+  assert.equal(state.wallets.blocked,0);
+  assert.ok(state.packages.every(p=>p.earnedCents===280));
+  dashboard = await engine.state(admin.id);
+  assert.equal(dashboard.admin.commissions.filter(c=>c.sourcePackageId===pack.id).length,10);
+  setTime('2026-12-10T15:00:00Z');
+  await engine.processDue();
+  assert.ok((await engine.state(buyer)).packages.every(p=>p.status==='closed'&&p.earnedCents===8000));
+  await act(admin.id,'admin_adjust',{targetUserId:buyer,wallet:'team',amountCents:2000,reason:'Test balance'});
+  const withdraw = wallet => act(buyer,'withdraw',{wallet,amountCents:1000,cpf:'52998224725'});
+  const request = await withdraw('dividends');
+  assert.equal(request.netCents,1000);
+  assert.equal(request.dueAt,null);
+  const settle = status => act(admin.id,'admin_withdrawal',{withdrawalId:request.id,status});
+  await assert.rejects(settle('paid'),/Aprove/);
+  assert.equal((await settle('approved')).status,'approved');
+  assert.equal((await engine.state(buyer)).wallets.reserved,1000);
+  assert.ok((await engine.state(buyer)).notifications.some(n=>n.kind==='withdraw_approved'));
+  assert.equal((await settle('paid')).status,'paid');
+  assert.equal((await engine.state(buyer)).wallets.reserved,0);
+  await assert.rejects(act(buyer,'admin_unilevel_rates',{rates:Array(10).fill(100)}),/administrativo/);
+  const rates = Array(10).fill(100);
+  await act(admin.id,'admin_unilevel_rates',{rates});
+  assert.deepEqual((await engine.state(buyer)).unilevelRates,rates);
+  await assert.rejects(withdraw('team'),/seis dias/);
+  setTime('2026-12-19T15:00:00Z');
+  await assert.rejects(withdraw('team'),/segunda a sexta/);
+  setTime('2026-12-21T15:00:00Z');
+  await withdraw('team');
+});

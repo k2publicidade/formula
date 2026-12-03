@@ -1,0 +1,9 @@
+data
+data-live
+*.sqlite*
+*.log
+*.pid
+.env*
+node_modules
+test
+coverage
