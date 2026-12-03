@@ -1,0 +1,18 @@
+  const canonical = value => Array.isArray(value)?value.map(canonical):value&&typeof value==='object'?Object.fromEntries(Object.keys(value).sort().map(k=>[k,canonical(value[k])])):value;
+  function provisionUser(authUser,input={}) {
+    if(!authUser?.id || !authUser.email_confirmed_at) error('Confirme seu email para acessar.',403);
+    return transaction(async()=>{
+      const existing=await getUser(authUser.id);
+      const email=text(authUser.email,3,200).toLowerCase();
+      if(existing){
+        if(existing.email!==email){await run('UPDATE users SET email=? WHERE id=?',email,existing.id);await audit(existing.id,'auth_email_synced');}
+        return getUser(existing.id);
+      }
+      const data={...authUser.user_metadata,...input};
+      const name=text(data.name,2,100),phone=text(data.phone,8,30);
+      let parentId=null;
+      if(data.referralCode){parentId=(await one('SELECT id FROM users WHERE referralCode=?',text(data.referralCode,1,50)))?.id;if(!parentId)error('Indicador inexistente.',409);}
+      await run('INSERT INTO users(id,name,email,phone,referralCode,parentId,createdAt) VALUES (?,?,?,?,?,?,?)',authUser.id,name,email,phone,randomUUID().replaceAll('-','').slice(0,12),parentId,iso(await clock()));
+      await audit(authUser.id,'auth_profile_created',{parentId});return getUser(authUser.id);
+    });
+  }

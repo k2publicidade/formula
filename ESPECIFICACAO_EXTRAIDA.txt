@@ -1,0 +1,339 @@
+P?GINA 1
+Fórmula 1 World • Especificação funcional • V1.0
+1
+FÓRMULA 1 WORLD / ESPECIFICAÇÃO PARA TI / V1.0
+Escopo e pacotes
+Documento consolidado para implementação. Reúne as regras definidas na conversa, os fluxos de
+uso e os critérios de verificação. Detalhes técnicos ainda não aprovados estão identificados na
+última página.
+01. Estrutura
+Área do usuário com cadastro, compra de pacotes, dividendos, indicação direta, unilevel, três
+carteiras, depósitos e saques Pix, códigos de crédito e suporte por tickets. Área administrativa para
+gestão completa. Horário operacional de Brasília.
+02. Cadastro
+Campos obrigatórios definidos: nome, e-mail, telefone e senha. Registrar o indicador de cada
+usuário e manter a hierarquia da rede. Disponibilizar link individual de indicação; o tratamento de
+cadastros sem indicador fica para validação.
+03. Catálogo inicial
+Pacote
+Valor
+Taxa/dia
+Dividendo/dia
+Teto
+Alpine
+R$ 40
+2,6%
+R$ 1,04
+R$ 80
+Audi
+R$ 80
+2,8%
+R$ 2,24
+R$ 160
+Williams
+R$ 160
+3,0%
+R$ 4,80
+R$ 320
+Aston Martin
+R$ 320
+3,2%
+R$ 10,24
+R$ 640
+Red Bull Racing
+R$ 640
+3,4%
+R$ 21,76
+R$ 1.280
+Mercedes
+R$ 1.280
+3,6%
+R$ 46,08
+R$ 2.560
+McLaren
+R$ 2.560
+3,8%
+R$ 97,28
+R$ 5.120
+Ferrari
+R$ 5.120
+4,0%
+R$ 204,80
+R$ 10.240
+Cada aquisição tem registro próprio. O usuário pode possuir vários pacotes. O dividendo é calculado
+sobre o valor integral de tabela, sem capitalização automática do saldo.
+
+
+P?GINA 2
+Fórmula 1 World • Especificação funcional • V1.0
+2
+FÓRMULA 1 WORLD / ESPECIFICAÇÃO PARA TI / V1.0
+Dividendos e teto
+04. Teto de 200%
+Cada pacote tem limite total de ganhos de 200% do valor integral, com o capital incluído. Um Alpine
+de R$ 40 pode contabilizar até R$ 80. Não existe devolução adicional de capital no encerramento.
+Dividendos próprios, indicação direta e unilevel consomem teto. O consumo considera ganhos
+brutos. Taxas de saque, retiradas e compras com saldo não reduzem o total já contabilizado.
+05. Dividendos próprios
+O dividendo consome o teto do próprio pacote. O último crédito fica limitado à capacidade restante.
+Qualquer excesso de dividendo próprio é perdido, mesmo quando existirem outros pacotes.
+06. Ganhos de rede
+Os ganhos de indicação direta e unilevel consomem os tetos dos pacotes ativos do recebedor, do
+menor valor para o maior. Ao completar um pacote, o restante segue para o próximo ativo. Sem
+capacidade disponível, o excedente é perdido.
+Exemplo: faltam R$ 3 no menor pacote e chega uma comissão de R$ 10. R$ 3 completam o
+primeiro teto; R$ 7 seguem para o próximo ativo. Se não houver outro, esses R$ 7 são perdidos.
+Ao atingir 200%, o pacote encerra sua geração de dividendos e deixa de qualificar o usuário como
+pacote ativo. Valores já contabilizados permanecem nas carteiras, sujeitos às respectivas
+liberações.
+07. Ciclo de cinco dias
+Primeiro rendimento após 24 horas da ativação. Créditos diários, inclusive fins de semana, com
+processamento automático e sem recolhimento manual.
+Cada pacote libera seus dividendos a cada cinco dias, contados da própria ativação. Antes disso,
+ficam bloqueados para saque e compra. Após a liberação, permanecem disponíveis.
+O painel mostra relógio até a próxima liberação. Se o pacote encerrar nos 200% antes do fim do
+ciclo, o último crédito aguarda a data prevista de liberação. O encerramento não antecipa o ciclo.
+
+
+P?GINA 3
+Fórmula 1 World • Especificação funcional • V1.0
+3
+FÓRMULA 1 WORLD / ESPECIFICAÇÃO PARA TI / V1.0
+Carteiras e compras
+08. As três carteiras
+Carteira
+Recebe
+Uso
+Compra
+Depósitos Pix e códigos de crédito
+Comprar pacotes; sem saque
+Dividendos
+Rendimentos próprios
+Comprar e sacar somente o saldo liberado
+Equipe
+Bônus direto e unilevel
+Comprar e sacar com saldo disponível
+A carteira de Dividendos apresenta saldo disponível, saldo bloqueado e previsões por pacote.
+Depósitos e créditos promocionais recebidos em Compra não consomem teto. Os ganhos dos
+pacotes adquiridos com esse saldo seguem o teto normal.
+Cada compra utiliza uma única carteira ou Pix. As carteiras não se somam. O saldo da opção
+escolhida deve ser suficiente para pagar a compra inteira.
+09. Compra direta - passo a passo
+1. Abrir Produtos e escolher o pacote.
+2. Conferir valor integral, desconto, preço final, taxa diária e teto.
+3. Escolher Pix, Compra, Dividendos ou Equipe.
+4. Confirmar a compra.
+5. Em Pix, aguardar confirmação; em carteira, verificar e debitar o saldo disponível.
+6. Ativar o pacote e iniciar seus contadores.
+7. Apurar a indicação direta uma única vez.
+10. Depósito - passo a passo
+1. Abrir Depositar.
+2. Informar o valor e gerar cobrança Pix.
+3. Após confirmação, creditar a carteira de Compra.
+4. Utilizar o saldo posteriormente em Produtos.
+Depósito isolado não ativa pacote nem gera bônus de compra. O evento gerador é a aquisição
+confirmada.
+11. Descontos pelo admin
+O admin configura descontos diretamente em um, vários ou todos os pacotes. O preço promocional
+aparece na compra, sem código de desconto. Registrar preço integral, desconto e valor pago.
+Rendimento, teto, qualificação e bonificações usam o valor integral de tabela, mesmo com
+desconto. Exemplo: Audi de R$ 80 com desconto de 10% custa R$ 72, rende R$ 2,24/dia, tem teto
+de R$ 160 e gera bônus direto de R$ 8 quando elegível.
+
+
+P?GINA 4
+Fórmula 1 World • Especificação funcional • V1.0
+4
+FÓRMULA 1 WORLD / ESPECIFICAÇÃO PARA TI / V1.0
+Indicação e unilevel
+12. Bônus de indicação direta
+Bônus de 10% sobre o valor integral de cada pacote comprado pelo indicado direto. Crédito na
+carteira de Equipe após confirmação da aquisição, sujeito à qualificação e ao teto do recebedor.
+Cada compra conta separadamente, incluindo novas aquisições pelo mesmo indicado e compras
+com saldo. O depósito não gera esse bônus.
+13. Unilevel diário
+Nível
+Comissão sobre o dividendo gerado
+1º
+10%
+2º
+8%
+3º
+6%
+4º
+4%
+5º
+2%
+6º
+1%
+O unilevel é separado da indicação direta. Apurar por pacote, sobre o dividendo diário efetivamente
+contabilizado, inclusive quando o último dividendo for parcial por causa do teto.
+A comissão entra diariamente na carteira de Equipe. Sua disponibilidade não aguarda os cinco dias
+dos dividendos do indicado. O pagamento é limitado aos seis níveis.
+14. Qualificação para ambos os bônus
+No momento do evento, o recebedor precisa possuir pacote ativo de valor igual ou superior ao
+pacote gerador. Comparar valores integrais. Sem qualificação, a comissão é perdida naquele
+momento, sem recuperação futura.
+Pacote do recebedor
+Pacote gerador
+Resultado
+Alpine de R$ 40
+Alpine de R$ 40
+Qualifica
+Alpine de R$ 40
+Audi de R$ 80
+Não qualifica
+Williams de R$ 160
+Audi de R$ 80
+Qualifica
+A comparação exige um pacote individual suficiente; somar pacotes menores não equivale a
+possuir um maior. Verificar a qualificação antes de distribuir o consumo dos tetos do recebedor.
+
+
+P?GINA 5
+Fórmula 1 World • Especificação funcional • V1.0
+5
+FÓRMULA 1 WORLD / ESPECIFICAÇÃO PARA TI / V1.0
+Saques e códigos
+15. Regras de saque
+Condição
+Dividendos
+Equipe
+Saldo
+Liberado após ciclo de 5 dias
+Disponível diariamente
+Mínimo
+R$ 25 por solicitação
+R$ 25 por solicitação
+Taxa
+7%
+5%
+Horário
+12h às 18h
+12h às 18h
+Pagamento
+Pix em até 36 horas
+Pix em até 36 horas
+Quantidade
+Sem limite específico definido
+Ilimitada, havendo saldo
+Prazo contado após o pedido. Horário de Brasília. Não sacar durante a janela não causa perda do
+saldo. Carteira de Compra não permite saque.
+Exemplo de pedido de R$ 25: em Dividendos, taxa de R$ 1,75 e Pix de R$ 23,25; em Equipe, taxa
+de R$ 1,25 e Pix de R$ 23,75.
+16. Solicitação - passo a passo
+1. Escolher Dividendos ou Equipe.
+2. Informar valor.
+3. Visualizar taxa e líquido.
+4. Cadastrar CPF no primeiro saque.
+5. Confirmar e reservar o saldo solicitado.
+6. Acompanhar o status até o pagamento.
+Observação funcional: chave Pix exclusivamente CPF. A alteração posterior é solicitada ao suporte
+por ticket.
+17. Códigos promocionais
+Concedem valores fixos em reais. Admin define código, valor por pessoa, quantidade máxima de
+pessoas, validade e liberação.
+O usuário informa o código e resgata. Cada conta pode usar o mesmo código uma vez. O crédito vai
+para Compra, exclusivamente para comprar pacotes, sem consumir teto.
+Ao esgotar a quantidade ou vencer a validade, o resgate fica indisponível. O limite deve ser
+respeitado mesmo em tentativas simultâneas.
+
+
+P?GINA 6
+Fórmula 1 World • Especificação funcional • V1.0
+6
+FÓRMULA 1 WORLD / ESPECIFICAÇÃO PARA TI / V1.0
+Painel, rede e administração
+18. Dashboard do usuário
+Exibir as três carteiras, saldo de Dividendos disponível e bloqueado, total de cadastros, total de
+ativos, volume de compras de hoje e de ontem, pacotes adquiridos, progresso dos tetos e relógios
+de liberação.
+Atalhos para Produtos, Depositar, Saques, Códigos, Rede e Suporte. Os nomes Produtos e Depositar
+são os nomes funcionais atuais.
+19. Indicadores e árvore
+Contar toda a rede, sem limite de profundidade. O limite de seis níveis se aplica ao pagamento do
+unilevel.
+Cadastro ativo é quem possui ao menos um pacote ativo abaixo de 200%. Quem encerrou todos os
+pacotes permanece no total de cadastros e sai dos ativos.
+Os volumes incluem todas as compras confirmadas, inclusive saldo. O usuário vê o total; o admin
+distingue formas de pagamento. Na árvore, mostrar hierarquia, quantidades de cadastros e ativos,
+nomes e telefones.
+20. Admin
+Área
+Funções
+Usuários
+Editar dados, redefinir senha, consultar e acessar a visão da conta
+Produtos e promoções
+Gerenciar nomes, preços, taxas, disponibilidade, parâmetros e descontos
+Carteiras e tetos
+Consultar saldos, bloqueios, movimentações, consumo, encerramentos e excedentes
+Compras e depósitos
+Consultar preços, descontos, valores pagos, origem do saldo e confirmações Pix
+Saques
+Consultar pedidos, taxas, valores líquidos e status
+Rede e códigos
+Consultar vínculos, qualificação, comissões e resgates
+Suporte
+Atender tickets e alterações de CPF solicitadas
+Recomendação técnica: senha deve ser redefinida, sem exibição da senha atual. Registrar acessos
+administrativos e alterações com responsável, data e ação. O suporte permite abertura e
+acompanhamento de tickets pelo usuário.
+
+
+P?GINA 7
+Fórmula 1 World • Especificação funcional • V1.0
+7
+FÓRMULA 1 WORLD / ESPECIFICAÇÃO PARA TI / V1.0
+Processamento e verificação
+21. Sequência operacional
+1. Confirmar pagamento ou débito de saldo sem duplicação.
+2. Ativar pacote com registro do valor integral, preço pago, taxa, teto e datas.
+3. Apurar indicação direta, verificando qualificação e teto.
+4. Processar dividendos após cada período de 24 horas, limitados ao teto.
+5. Apurar unilevel sobre o dividendo efetivamente contabilizado.
+6. Creditar Equipe após qualificação e distribuição dos tetos.
+7. Encerrar pacotes que atingirem 200%.
+8. Liberar dividendos no fechamento de cada ciclo de cinco dias, inclusive de pacotes já encerrados.
+9. Atualizar extratos e painel.
+10. Processar saques dentro das condições definidas.
+Conservar a origem de cada movimentação: depósito, compra, código, dividendo, indicação direta,
+unilevel, saque ou ajuste administrativo.
+22. Critérios de aceite para a TI
+Verificar, por testes de integração e concorrência, que:
+• Confirmações Pix repetidas não duplicam depósitos, pacotes nem comissões.
+• O mesmo saldo não pode ser gasto simultaneamente em duas operações.
+• Dividendos bloqueados não são utilizados em compra ou saque.
+• Qualificação insuficiente impede indicação direta e unilevel.
+• Nenhum pacote contabiliza acima de 200%.
+• Excedentes próprios são perdidos; excedentes de rede seguem para o próximo teto disponível.
+• O último dividendo aguarda o fim do ciclo, mesmo com pacote encerrado.
+• Códigos respeitam validade, quantidade e um resgate por conta.
+• Indicadores abrangem toda a rede e compras com saldo.
+• Admin identifica formas de pagamento e conserva histórico das alterações.
+
+
+P?GINA 8
+Fórmula 1 World • Especificação funcional • V1.0
+8
+FÓRMULA 1 WORLD / ESPECIFICAÇÃO PARA TI / V1.0
+Validações antes da entrega
+Os itens abaixo são detalhes ainda não decididos expressamente. A TI deve validar sua
+interpretação antes de finalizar a implementação.
+23. Decisões técnicas pendentes
+• Destino de cadastros sem indicador e procedimento de recuperação de acesso.
+• Aplicação dos descontos por forma de pagamento, incluindo Pix direto.
+• Base do volume financeiro exibido: preço integral ou valor efetivamente pago após desconto.
+• Ordem de consumo de pacotes com o mesmo valor. Sugestão técnica: o mais antigo primeiro.
+• Ordem de processamento de dividendos e comissões no mesmo instante, inclusive a qualificação
+quando um pacote encerra durante o processamento.
+• Precisão monetária e arredondamento de frações de centavo nas comissões.
+• Efeito de alterações do admin sobre compras existentes. Sugestão técnica: preservar as
+condições registradas na aquisição e aplicar mudanças às novas compras.
+• Tratamento de Pix expirado, pagamento devolvido, saque rejeitado e falha de pagamento,
+conciliando as reservas de saldo com o resultado final.
+24. Escopo do documento
+Este documento registra o funcionamento solicitado para o sistema. A origem da receita que
+sustentará rendimentos e comissões e a viabilidade da operação ainda não foram detalhadas. A
+especificação funcional não constitui validação financeira da operação.
+As recomendações técnicas e as pendências desta página estão separadas das regras de negócio
+confirmadas para permitir revisão objetiva antes da entrega.

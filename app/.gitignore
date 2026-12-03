@@ -1,0 +1,10 @@
+data/
+data-live/
+.env*
+*.log
+*.pid
+node_modules/
+coverage/
+
+.vercel
+.env*

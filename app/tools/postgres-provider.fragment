@@ -1,0 +1,104 @@
+  const providerRow=async(table,id)=>{
+    if(!['charges','withdrawals'].includes(table))error('Tipo Pix invalido.');
+    const field=table==='charges'?'charge_id':'withdrawal_id';
+    const rows=await db.query(`SELECT t.*,p.id AS operation_id,p.provider_state,p.transaction_id AS provider_transaction_id,p.callback_token_hash,p.provider_status,p.provider_error_code,p.retry_after,p.qr_code,p.payment_url,p.updated_at AS provider_updated_at FROM f1w.${table} t LEFT JOIN f1w.pix_operations p ON p.${field}=t.id WHERE t.id=$1`,[id]);
+    return rows.rows[0]||error('Operacao Pix nao encontrada.',404);
+  };
+  const callbackHash=token=>createHash('sha256').update(token).digest('hex');
+  async function verifyProviderWebhook(table,id,token){
+    if(typeof token!=='string'||token.length<32||token.length>1000)return false;
+    const row=await providerRow(table,id);
+    return Boolean(row.callbackTokenHash && timingSafeEqual(Buffer.from(row.callbackTokenHash,'hex'),Buffer.from(callbackHash(token),'hex')));
+  }
+  async function claimProviderSubmission(table,id,{callbackToken}={}){
+    text(callbackToken,32,1000);
+    return transaction(async()=>{
+      let row=await providerRow(table,id);
+      if(row.operationId)return {claimed:false,[table==='charges'?'charge':'withdrawal']:safeRecord(row)};
+      if(row.status!=='pending'||table==='charges'&&row.expiresAt<=iso(await clock()))error('Operacao encerrada ou expirada.',409);
+      const field=table==='charges'?'charge_id':'withdrawal_id';
+      const op=randomUUID();
+      await db.query(`INSERT INTO f1w.pix_operations(id,${field}) VALUES($1,$2)`,[op,id]);
+      await db.query("UPDATE f1w.pix_operations SET provider_state='submitting',callback_token_hash=$1,updated_at=$2 WHERE id=$3",[callbackHash(callbackToken),iso(await clock()),op]);
+      await audit(null,'provider_submission_claimed',{kind:table,id});
+      return {claimed:true,[table==='charges'?'charge':'withdrawal']:safeRecord(await providerRow(table,id))};
+    });
+  }
+  async function attachProviderTransaction(table,row,transactionId){
+    text(transactionId,1,200);
+    if(!row.operationId||row.providerState==='new')error('Operacao nao reivindicada.',409);
+    if(row.providerTransactionId&&row.providerTransactionId!==transactionId)error('Transacao divergente.',409);
+    if(!row.providerTransactionId)await db.query('UPDATE f1w.pix_operations SET transaction_id=$1 WHERE id=$2',[transactionId,row.operationId]);
+    return transactionId;
+  }
+  async function recordProvider(table,id,data={}){
+    return transaction(async()=>{
+      const row=await providerRow(table,id);
+      const transactionId=await attachProviderTransaction(table,row,data.transactionId);
+      if(['completed','failed'].includes(row.providerState))return safeRecord(row);
+      let paymentUrl=data.paymentUrl??row.paymentUrl;
+      if(paymentUrl){const u=new URL(paymentUrl);if(u.protocol!=='https:'||u.username||u.password)error('URL de pagamento invalida.');}
+      await db.query("UPDATE f1w.pix_operations SET provider_state='submitted',provider_status=$1,qr_code=$2,payment_url=$3,updated_at=$4 WHERE id=$5",[data.status??row.providerStatus,data.qrCode??row.qrCode,paymentUrl,iso(await clock()),row.operationId]);
+      await audit(null,'provider_transaction_recorded',{kind:table,id,transactionId});return safeRecord(await providerRow(table,id));
+    });
+  }
+  async function markProviderSubmission(table,id,{state,errorCode,retryAfter}={}){
+    if(!['unknown','failed'].includes(state))error('Estado de envio invalido.');
+    if(errorCode&&!/^[a-zA-Z0-9_.:-]{1,100}$/.test(errorCode))error('Codigo de erro invalido.');
+    return transaction(async()=>{
+      const row=await providerRow(table,id);
+      if(['completed','failed'].includes(row.providerState))return safeRecord(row);
+      if(!row.operationId||row.providerState==='new')error('Operacao nao enviada.',409);
+      await db.query('UPDATE f1w.pix_operations SET provider_state=$1,provider_error_code=$2,retry_after=$3,updated_at=$4 WHERE id=$5',[state,errorCode||null,retryAfter||null,iso(await clock()),row.operationId]);
+      await audit(null,'provider_submission_'+state,{kind:table,id,errorCode});return safeRecord(await providerRow(table,id));
+    });
+  }
+  async function applyProviderResult(table,input={}){
+    const kind=table==='charges'?'payment':'payout',idField=table==='charges'?'chargeId':'withdrawalId';
+    text(input.transactionId,1,200);integer(input.amountCents);
+    if(!['COMPLETED','FAILED'].includes(input.status))error('Status final invalido.');
+    const eventKey=kind+':'+(input.eventId?text(input.eventId,1,200):input.transactionId+':'+input.status);
+    return transaction(async()=>{
+      let id=input[idField];
+      if(!id){const r=await db.query('SELECT charge_id,withdrawal_id FROM f1w.pix_operations WHERE provider=$1 AND transaction_id=$2',['2pp',input.transactionId]);id=table==='charges'?r.rows[0]?.chargeId:r.rows[0]?.withdrawalId;}
+      const row=await providerRow(table,id);
+      if(input.amountCents!==(table==='charges'?row.amountCents:row.netCents))error('Valor Pix divergente.',409);
+      await attachProviderTransaction(table,row,input.transactionId);
+      const prior=await one('SELECT * FROM provider_events WHERE eventKey=?',eventKey);
+      if(prior){if(prior.transactionId!==input.transactionId||prior.amountCents!==input.amountCents||prior.status!==input.status)error('Evento Pix conflitante.',409);return {applied:false,[table==='charges'?'charge':'withdrawal']:safeRecord(row)};}
+      const target=table==='charges'?(input.status==='COMPLETED'?'confirmed':'failed'):(input.status==='COMPLETED'?'paid':'rejected');
+      let applied=false;
+      if(row.status!==target){
+        if(row.status!=='pending'||['completed','failed'].includes(row.providerState))error('Resultado conflitante exige conciliacao.',409);
+        const at=await clock();
+        if(table==='charges'){
+          if(input.status==='COMPLETED'){
+            if(row.purpose==='deposit')await entry(row.userId,'deposit','purchase',row.amountCents,'provider:'+input.transactionId,'Deposito Pix confirmado',at);
+            else {await entry(row.userId,'purchase_pix','external_pix',-row.amountCents,'provider:'+input.transactionId,'Compra Pix confirmada',at,'package_revenue');await activate(row.userId,JSON.parse(row.productSnapshot),'pix',at,'provider:'+input.transactionId,row.id);}
+          }
+          await run('UPDATE charges SET status=?,confirmedAt=? WHERE id=?',target,input.status==='COMPLETED'?iso(at):null,row.id);
+        }else{
+          await debit(row.userId,'reserved',row.grossCents,'provider_payout:'+input.transactionId,'withdraw_'+target,'Resultado Pix',at);
+          if(input.status==='FAILED')await entry(row.userId,'withdraw_rejected',row.wallet,row.grossCents,'provider_refund:'+input.transactionId,'Devolucao de reserva',at,'reserved');
+          await run('UPDATE withdrawals SET status=?,updatedAt=? WHERE id=?',target,iso(at),row.id);
+        }
+        await db.query('UPDATE f1w.pix_operations SET provider_state=$1,provider_status=$2,updated_at=$3 WHERE id=$4',[input.status==='COMPLETED'?'completed':'failed',input.status,iso(at),row.operationId]);
+        applied=true;
+      }
+      await db.query('INSERT INTO f1w.provider_events(event_key,operation_id,transaction_id,amount_cents,status) VALUES($1,$2,$3,$4,$5)',[eventKey,row.operationId,input.transactionId,input.amountCents,input.status]);
+      await audit(null,'provider_'+kind+'_result',{id:row.id,transactionId:input.transactionId,status:input.status,applied});
+      return {applied,[table==='charges'?'charge':'withdrawal']:safeRecord(await providerRow(table,row.id))};
+    });
+  }
+  const providerMethods={
+    claimChargeSubmission:(id,data)=>claimProviderSubmission('charges',id,data),
+    recordChargeProvider:(id,data)=>recordProvider('charges',id,data),
+    markChargeSubmission:(id,data)=>markProviderSubmission('charges',id,data),
+    verifyChargeWebhook:(id,token)=>verifyProviderWebhook('charges',id,token),
+    applyPixPayment:input=>applyProviderResult('charges',input),
+    claimWithdrawalSubmission:(id,data)=>claimProviderSubmission('withdrawals',id,data),
+    recordWithdrawalProvider:(id,data)=>recordProvider('withdrawals',id,data),
+    markWithdrawalSubmission:(id,data)=>markProviderSubmission('withdrawals',id,data),
+    verifyWithdrawalWebhook:(id,token)=>verifyProviderWebhook('withdrawals',id,token),
+    applyPixPayout:input=>applyProviderResult('withdrawals',input)
+  };

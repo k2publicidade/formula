@@ -1,0 +1,27 @@
+{
+  "application_version": "0.3.0",
+  "commit": null,
+  "commit_note": "git indisponivel no PATH; hashes identificam as fontes lidas",
+  "source_sha256": {
+    "app/package.json": "77818222d17d7fb791308d61412ae971aee1d01812c1a6441062c191b6334025",
+    "app/lib/engine.js": "a79b7dd5a7139344522c38af668c076636356a7f84e3cd4ff4d7fec4566b82e4",
+    "app/lib/auth.js": "ca885e19273c876c13cbb2954deaa23e7f93d838198e33844619dd9d9fb79fe3",
+    "app/server.js": "5aa70edfd6077e3c61d63f73f848c9fda47315f3ce78202d979245dddecc9b61",
+    "app/CONTRACT.md": "919740d1c64380eacd5f3dbb7ae4da0841f0796599a4fb65a02b6aaae6147b03",
+    "app/DECISOES_HOMOLOGACAO.md": "faa80df1fd01b4f7f2dee3becb694bda5dbadf51bac1f68fe777ce2073e3c185",
+    "app/INTEGRACAO_2PP.md": "2ee51684dfcfa6784bad5b4dd04fd6406bb99a094e1c25bf574b96e307ad95fa",
+    "AUDITORIA_IMPLEMENTACAO.md": "d50be4c043d81cb48fd64f929e21694377a529682ef6fe526f670fa2c698a14e",
+    "AUDITORIA_REQUISITOS.md": "8570b4c9ac129ab785b9af4cda4584228047f3391b1b4ca6952dc2d8487e8d11",
+    "app/CORRECAO_AUDITORIA_v0.2.1.md": "59a54c928bd605640218f8c2d4e4ea20d1b70bf710f2318daa4adafa000239ad",
+    "DECISOES_PENDENTES.md": "57aab0d962faaae5e4a01f53c0969502a09f6b5dfa30109eb610ed584ef91493",
+    "app/lib/engine-postgres.js": "6db795ee185f4f71c1e9495372e72e363ec1eb892e2ff1272fd0038f0904c6bc",
+    "app/lib/postgres.js": "cdb030435b678bff9461478150c53e9859e670a5c9c3abd57140af59eb85a5d2",
+    "app/lib/supabase-auth.js": "c16303fa752f46a1416d5308b1ff175f2a57d3c8e217f24d46fe9d4e26d9cd59",
+    "app/lib/supabase-app.js": "8e1c99d839b05d55066c86bd8bdd8900938780aef3d60f067b3707969742906b",
+    "app/public/app.js": "c43991d8229963991db834551324b9961777fb2422e6e29bc8cd2020b5624770",
+    "app/package-lock.json": "87707f583f31e01b84f1bda57919333c099b2588bcfcce30dc62257d86b5c434",
+    "app/test/postgres.test.js": "0e2631967dc37938c63734841cf99523ba458254cf7a50f6391912fb2cdf1cf0",
+    "app/test/supabase-auth.test.js": "f040d8ce7631dcdaea17d5b027a271ca64c5900f347f9875b234e8d6a1ed5cb7",
+    "app/test/ui-auth.test.js": "c1a14de0cdd52dbc9e2b7c480ae2053ff3ec80b36729eb3b5310ab26d67c4188"
+  }
+}
