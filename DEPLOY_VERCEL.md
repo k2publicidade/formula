@@ -49,8 +49,9 @@ Environment Variables), com `vercel env add <NOME> --environment production`:
 | `SUPABASE_URL` | https da instância de produção |
 | `SUPABASE_PUBLISHABLE_KEY` | chave publicável do projeto |
 | `F1W_SESSION_KEY` | 64 caracteres hexadecimais |
-| `F1W_DATABASE_URL` | connection string do PostgreSQL (pooler) |
-| `F1W_DATABASE_CA_FILE` | opcional; na Vercel use CA embutida, não arquivo |
+| `F1W_DATABASE_URL` | connection string do papel `f1w_app` pelo pooler (session, porta 5432) |
+| `F1W_DATABASE_CA` | cadeia CA do Supabase em PEM (`\n` escapado); alternativa hospedada ao `_CA_FILE` |
+| `F1W_DATABASE_CA_FILE` | opcional; apenas em servidor local, não existe na Vercel |
 | `CRON_SECRET` | protege `/api/cron` (agendado a cada 5 min no `vercel.json`) |
 | `LIVE_PIX_ENABLED` | `false` até liberar o Pix real |
 

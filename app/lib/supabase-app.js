@@ -16,7 +16,8 @@ export async function createSupabaseAppFromEnv(env=process.env,appFactory,{sandb
  const publishableKey=(env.SUPABASE_PUBLISHABLE_KEY||'').trim()||value(env,'SUPABASE_PUBLISHABLE_KEY');
  const sessionKey=value(env,'F1W_SESSION_KEY');if(!/^[0-9a-f]{64}$/i.test(sessionKey))throw new Error('Arquivo de chave de sessao deve conter 64 caracteres hex.');
  const local=env.F1W_DATABASE_LOCAL==='true';
- const db=createPostgres({connectionString:value(env,'F1W_DATABASE_URL'),caFile:env.F1W_DATABASE_CA_FILE,local});
+ const ca=env.F1W_DATABASE_CA?String(env.F1W_DATABASE_CA).replace(/\\n/g,'\n').trim():null;
+ const db=createPostgres({connectionString:value(env,'F1W_DATABASE_URL'),caFile:env.F1W_DATABASE_CA_FILE,ca,local});
  try{
    await db.verify();
    const mode=await db.one("SELECT value FROM settings WHERE key='runtime_mode'");

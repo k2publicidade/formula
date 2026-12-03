@@ -24,7 +24,7 @@ export function domainSQL(sql) {
     .replace(/\breleased\s*=\s*0\b/g,'released=false').replace(/\breleased\s*=\s*1\b/g,'released=true')
     .replace(/\browid\b/g,'id').replace(/\?/g,()=>'$'+(++i));
 }
-export function createPostgres({pool,connectionString,caFile,local=false}={}) {
+export function createPostgres({pool,connectionString,caFile,ca,local=false}={}) {
   if (!pool) {
     let parsed;
     try{parsed=new URL(connectionString);}catch{throw new Error('URI PostgreSQL invalida; confira o arquivo seguro.');}
@@ -34,7 +34,7 @@ export function createPostgres({pool,connectionString,caFile,local=false}={}) {
     if(parsed.searchParams.has('sslmode')||parsed.searchParams.has('sslrootcert')) throw new Error('Configure TLS pelo adapter; remova sslmode/sslrootcert da URI.');
     if(local&&!['localhost','127.0.0.1','[::1]'].includes(parsed.hostname)) throw new Error('Sem TLS permitido apenas em localhost.');
     pool=new pg.Pool({connectionString,max:5,connectionTimeoutMillis:10000,idleTimeoutMillis:30000,
-      ssl:local?false:{rejectUnauthorized:true,...(caFile?{ca:readFileSync(caFile,'utf8')}: {})}});
+      ssl:local?false:{rejectUnauthorized:true,...(ca?{ca}:caFile?{ca:readFileSync(caFile,'utf8')}: {})}});
     pool.on('error',()=>console.error('Conexao PostgreSQL indisponivel.'));
   }
   const storage=new AsyncLocalStorage();
