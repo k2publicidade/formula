@@ -11,7 +11,7 @@ async function fixture(query=''){
  vm.runInContext(source,context);await new Promise(setImmediate);return {context,app,location};
 }
 test('UI Supabase identifica backend, confirma email por acao e guarda reset somente em memoria',async()=>{
- const login=await fixture();assert.match(login.app.innerHTML,/SUPABASE/);assert.doesNotMatch(login.app.innerHTML,/Criar administrador local/);
+ const login=await fixture();assert.match(login.app.innerHTML,/data-form="login"/);assert.doesNotMatch(login.app.innerHTML,/Criar administrador local/);assert.doesNotMatch(login.app.innerHTML,/HOMOLOGACAO|SIMULACAO|DEMONSTRACAO/);
  vm.runInContext("authMode='recover';renderAuth();",login.context);assert.match(login.app.innerHTML,/Supabase enviará/);assert.doesNotMatch(login.app.innerHTML,/Nenhum e-mail real/);
  const confirmation=await fixture('?confirm=fixture-confirm');assert.match(confirmation.app.innerHTML,/confirm-email/);assert.equal(confirmation.location.search,'');
  const recovery=await fixture('?reset=fixture-reset');assert.match(recovery.app.innerHTML,/data-form="reset"/);assert.equal(recovery.location.search,'');assert.equal(vm.runInContext('recoveryToken',recovery.context),'fixture-reset');
