@@ -166,8 +166,13 @@ select rolname, rolcanlogin from pg_roles where rolname = 'f1w_app';
 ```
 Esperado hoje: versões `1, 2, 4, 6`, `runtime_mode = "supabase_consolidated_sandbox"`,
 `f1w_app` com `rolcanlogin = true` (o app já conecta em produção, então o LOGIN está ok).
-Depois entram `008` (tarifa do provedor), `010` (aceita líquido menor e grava a tarifa)
-nessa ordem, e por último `009`.
+Depois entram, nesta ordem, `008` (tarifa do provedor), `010` (aceita líquido menor e
+grava a tarifa), `011` (grant do CPF no cadastro) e por último `009`.
+
+**Cadastro por CPF.** A conta Auth é criada com o e-mail interno `<cpf>@f1world.online`.
+Sem a `011` o cadastro falha com `permission denied for table users`. Além disso, em
+Authentication → Sign In / Providers → Email, desligue **Confirm email**: o e-mail interno
+não recebe mensagem, então sem esse ajuste ninguém consegue entrar em conta nova.
 
 **5.2. A regra que decide tudo.** A migração **009** (marcador de produção) **recusa
 rodar se existir qualquer linha em `users`, `charges`, `withdrawals` ou `ledger`.** Se os

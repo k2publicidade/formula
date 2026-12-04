@@ -218,7 +218,7 @@ function renderAuth() {
       ${authMode === 'register' ? field('Telefone', 'phone', { type: 'tel', attrs: 'autocomplete="tel" maxlength="30"' }) : ''}
       ${authMode === 'login' ? field('CPF ou e-mail', 'identifier', { attrs: 'autocomplete="username" maxlength="254"' }) : ''}
       ${field('Senha', 'password', { type: 'password', attrs: `autocomplete="${authMode === 'login' ? 'current-password' : 'new-password'}" minlength="${authMode === 'login' ? '1' : '6'}" maxlength="200"` + (authMode === 'login' ? '' : ' pattern="(?=.*[a-z])(?=.*[A-Z])(?=.*[^A-Za-z0-9]).{6,}"'), note: authMode === 'login' ? '' : 'Mínimo de 6 caracteres, com letra maiúscula, minúscula e caractere especial.' })}
-      ${authMode === 'register' ? field('Código do indicador (opcional neste ambiente)', 'referralCode', { required: false, value: new URLSearchParams(location.search).get('ref') || '', attrs: 'maxlength="100"', note: 'Cadastro sem indicador utiliza a regra provisória do ambiente local.' }) : ''}
+      ${authMode === 'register' ? field('Código do indicador (opcional neste ambiente)', 'referralCode', { required: false, value: new URLSearchParams(location.search).get('ref') || '', attrs: 'maxlength="100"', note: 'Opcional. Sem indicador, a conta entra como origem da própria rede.' }) : ''}
       ${formError}<button type="submit" class="button primary wide">${authMode === 'setup' ? 'Criar administrador local' : authMode === 'register' ? 'Criar minha conta' : 'Entrar no cockpit'} ${icon('arrow')}</button>
       ${authMode === 'login' ? '<button type="button" class="text-link small" data-action="auth" data-mode="recover">Esqueci minha senha</button>' : ''}
     </form>`;
