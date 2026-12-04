@@ -34,7 +34,7 @@ GRANT SELECT,INSERT,UPDATE,DELETE ON f1w.web_sessions TO f1w_app;
 GRANT SELECT ON ALL TABLES IN SCHEMA f1w TO f1w_app;
 -- Escrita somente pelo backend confiavel. Nenhuma API de banco com papeis de cliente.
 GRANT INSERT ON f1w.charges,f1w.packages,f1w.ledger,f1w.cap_allocations,f1w.accruals,f1w.commissions,f1w.withdrawals,f1w.codes,f1w.redemptions,f1w.tickets,f1w.audit,f1w.requests,f1w.pix_operations,f1w.provider_events TO f1w_app;
-GRANT INSERT(id,name,email,phone,referral_code,parent_id,created_at) ON f1w.users TO f1w_app;
+GRANT INSERT(id,name,email,phone,referral_code,parent_id,created_at,cpf) ON f1w.users TO f1w_app;
 GRANT UPDATE(name,email,phone,cpf) ON f1w.users TO f1w_app;
 GRANT UPDATE ON f1w.products,f1w.packages,f1w.charges,f1w.accruals,f1w.withdrawals,f1w.codes,f1w.tickets,f1w.pix_operations TO f1w_app;
 GRANT INSERT(key,value),UPDATE(value) ON f1w.settings TO f1w_app;

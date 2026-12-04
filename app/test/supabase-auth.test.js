@@ -46,12 +46,15 @@ async function authFixture(t,{confirmation=false}={}){
  const request=async(path,body,cookie,headers={})=>{const response=await fetch(base+path,{method:body===undefined?'GET':'POST',headers:{...(body?{'content-type':'application/json'}:{}),...(cookie?{cookie}:{}),...headers},...(body?{body:JSON.stringify(body)}:{})});return {status:response.status,data:await response.json(),cookie:response.headers.get('set-cookie')?.split(';')[0],headers:response.headers};};
  return {...f,auth,make,request,calls,identities,advance:()=>{time+=3700000;}};
 }
-const signup={name:'Pessoa Teste',phone:'11912345678',email:'person@example.invalid',password:'Test-password-only-2026',role:'admin'};
+const signup={cpf:'52998224725',phone:'11912345678',password:'Test-password-only-2026',role:'admin'};
+const accountEmail='52998224725@f1world.online';
 test('Supabase HTTP Auth: cadastro, sessao opaca cifrada, refresh, reinicio e logout',async t=>{
  const f=await authFixture(t);
  assert.equal((await f.request('/api/setup',signup)).status,403);
  const registration=await f.request('/api/register',signup);assert.equal(registration.status,201,JSON.stringify(registration.data));
  assert.equal(registration.data.user.role,'user');assert.ok(registration.headers.get('set-cookie').includes('HttpOnly'));
+ assert.equal((await f.adminQuery('SELECT cpf,name FROM f1w.users')).rows[0].cpf,'52998224725');
+ assert.equal((await f.adminQuery('SELECT cpf,name FROM f1w.users')).rows[0].name,'Participante');
  assert.equal(JSON.stringify(registration.data).includes('access_token'),false);
  const stored=(await f.adminQuery('SELECT * FROM f1w.web_sessions')).rows[0];
  assert.equal(stored.encrypted_tokens.includes('access-'),false);
@@ -71,12 +74,12 @@ test('Supabase confirmacao e reset por token hash nao usam senha nem saldo SQLit
  const registration=await f.request('/api/register',signup);assert.equal(registration.data.requiresEmailConfirmation,true);assert.equal(registration.cookie,undefined);
  assert.equal((await f.adminQuery('SELECT count(*) n FROM f1w.users')).rows[0].n,0);
  const confirmed=await f.request('/api/confirm',{token:'valid-fixture-hash'});assert.equal(confirmed.status,200,JSON.stringify(confirmed.data));
- const recovered=await f.request('/api/recover',{email:signup.email});assert.deepEqual(recovered.data,{ok:true});
+ const recovered=await f.request('/api/recover',{email:accountEmail});assert.deepEqual(recovered.data,{ok:true});
  assert.equal((await f.request('/api/reset',{token:'wrong',password:'New-password-fixture-2026'})).status,401);
  assert.equal((await f.request('/api/reset',{token:'valid-fixture-hash',password:'New-password-fixture-2026'})).status,200);
  assert.equal((await f.request('/api/state',undefined,confirmed.cookie)).status,401);
- assert.equal((await f.request('/api/login',{email:signup.email,password:signup.password})).status,401);
- assert.equal((await f.request('/api/login',{email:signup.email,password:'New-password-fixture-2026'})).status,200);
+ assert.equal((await f.request('/api/login',{identifier:signup.cpf,password:signup.password})).status,401);
+ assert.equal((await f.request('/api/login',{identifier:signup.cpf,password:'New-password-fixture-2026'})).status,200);
 });
 test('Supabase recusa chave privilegiada, Auth inseguro e Pix real',async()=>{
  const options={url:'https://fixture.supabase.co',publishableKey:'sb_secret_forbidden',sessionKey:randomBytes(32)};

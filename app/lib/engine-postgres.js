@@ -91,12 +91,14 @@ export function createPostgresEngine({db, now = () => new Date(), sandbox = true
         ...input
       };
       const name = text(data.name, 2, 100), phone = text(data.phone, 8, 30);
+      const cpf = data.cpf ? String(data.cpf).replace(/\D/g, '') : null;
+      if (cpf !== null && !/^\d{11}$/.test(cpf)) error('CPF invalido.');
       let parentId = null;
       if (data.referralCode) {
         parentId = (await one('SELECT id FROM users WHERE referralCode=?', text(data.referralCode, 1, 50)))?.id;
         if (!parentId) error('Indicador inexistente.', 409);
       }
-      await run('INSERT INTO users(id,name,email,phone,referralCode,parentId,createdAt) VALUES (?,?,?,?,?,?,?)', authUser.id, name, email, phone, randomUUID().replaceAll('-', '').slice(0, 12), parentId, iso(await clock()));
+      await run('INSERT INTO users(id,name,email,phone,referralCode,parentId,createdAt,cpf) VALUES (?,?,?,?,?,?,?,?)', authUser.id, name, email, phone, randomUUID().replaceAll('-', '').slice(0, 12), parentId, iso(await clock()), cpf);
       await audit(authUser.id, 'auth_profile_created', {
         parentId
       });

@@ -162,7 +162,7 @@ export function createApp({ dataDir, now, sandbox = true, pixClient = null, publ
           if(backend==='supabase'){
             if(path==='/api/setup')throw fail('Administrador exige provisionamento explicito pelo operador SQL.',403);
             if(['/api/register','/api/login','/api/confirm'].includes(path)){
-              const result=path==='/api/register'?await auth.signup(payload):path==='/api/confirm'?await auth.confirm(payload.token):await auth.login(payload.email,payload.password);
+              const result=path==='/api/register'?await auth.signup(payload):path==='/api/confirm'?await auth.confirm(payload.token):await auth.login(payload.identifier ?? payload.email,payload.password);
               return send(res,path==='/api/register'?201:200,{user:result.user,requiresEmailConfirmation:Boolean(result.requiresEmailConfirmation)},result.token?{'Set-Cookie':cookie(result.token)}:{});
             }
             if(path==='/api/recover'){attempts(req,'recovery',5);await auth.recover(payload.email);return send(res,200,{ok:true});}

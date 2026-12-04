@@ -212,10 +212,12 @@ function renderAuth() {
   let content = '';
   if (authMode === 'login' || isRegister) {
     content = `<form class="form-stack" data-form="${authMode}">
-      ${isRegister ? field('Nome completo', 'name', { attrs: 'autocomplete="name" minlength="2" maxlength="120"' }) : ''}
-      ${field('E-mail', 'email', { type: 'email', attrs: 'autocomplete="email" maxlength="254"' })}
-      ${isRegister ? field('Telefone', 'phone', { type: 'tel', attrs: 'autocomplete="tel" maxlength="30"' }) : ''}
-      ${field('Senha', 'password', { type: 'password', attrs: `autocomplete="${isRegister ? 'new-password' : 'current-password'}" minlength="${isRegister ? '10' : '1'}" maxlength="200"`, note: isRegister ? 'Use pelo menos 10 caracteres.' : '' })}
+      ${authMode === 'setup' ? field('Nome completo', 'name', { attrs: 'autocomplete="name" minlength="2" maxlength="120"' }) : ''}
+      ${authMode === 'setup' ? field('E-mail', 'email', { type: 'email', attrs: 'autocomplete="email" maxlength="254"' }) : ''}
+      ${authMode === 'register' ? field('CPF', 'cpf', { attrs: 'inputmode="numeric" maxlength="14" autocomplete="off"' }) : ''}
+      ${authMode === 'register' ? field('Telefone', 'phone', { type: 'tel', attrs: 'autocomplete="tel" maxlength="30"' }) : ''}
+      ${authMode === 'login' ? field('CPF ou e-mail', 'identifier', { attrs: 'autocomplete="username" maxlength="254"' }) : ''}
+      ${field('Senha', 'password', { type: 'password', attrs: `autocomplete="${authMode === 'login' ? 'current-password' : 'new-password'}" minlength="${authMode === 'login' ? '1' : '6'}" maxlength="200"` + (authMode === 'login' ? '' : ' pattern="(?=.*[a-z])(?=.*[A-Z])(?=.*[^A-Za-z0-9]).{6,}"'), note: authMode === 'login' ? '' : 'Mínimo de 6 caracteres, com letra maiúscula, minúscula e caractere especial.' })}
       ${authMode === 'register' ? field('Código do indicador (opcional neste ambiente)', 'referralCode', { required: false, value: new URLSearchParams(location.search).get('ref') || '', attrs: 'maxlength="100"', note: 'Cadastro sem indicador utiliza a regra provisória do ambiente local.' }) : ''}
       ${formError}<button type="submit" class="button primary wide">${authMode === 'setup' ? 'Criar administrador local' : authMode === 'register' ? 'Criar minha conta' : 'Entrar no cockpit'} ${icon('arrow')}</button>
       ${authMode === 'login' ? '<button type="button" class="text-link small" data-action="auth" data-mode="recover">Esqueci minha senha</button>' : ''}
@@ -558,7 +560,7 @@ async function handleForm(form) {
   const data=formData(form), type=form.dataset.form;
   if (['login','register','setup'].includes(type)) {
     const response=await api(`/api/${type}`,data);
-    if(response.requiresEmailConfirmation){authMode='login';renderAuth();toast('Confira seu e-mail para confirmar o cadastro.');return;}
+    if(response.requiresEmailConfirmation){authMode='login';renderAuth();toast('Conta criada. Entre com CPF e senha.');return;}
     session=response.user;needsSetup=false;await loadState();return;
   }
   if(type==='recover') {await api('/api/recover',{email:data.email});showDialog('Recuperação solicitada',`<p>${esc(authRecoveryText())}</p>`+button('Voltar','close-dialog','','primary'));return;}

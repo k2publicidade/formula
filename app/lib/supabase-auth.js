@@ -2,7 +2,9 @@ import {randomBytes,createHash,createCipheriv,createDecipheriv} from 'node:crypt
 
 const fail=(message,status=400)=>Object.assign(new Error(message),{status});
 const hash=value=>createHash('sha256').update(value).digest('hex');
-export function validatePassword(value){if(typeof value!=='string'||value.length<10||value.length>256)throw fail('Senha deve ter entre 10 e 256 caracteres.');return value;}
+export const passwordPattern=/^(?=.*[a-z])(?=.*[A-Z])(?=.*[^A-Za-z0-9]).{6,256}$/;
+export function validatePassword(value){if(typeof value!=='string'||!passwordPattern.test(value))throw fail('A senha precisa de no minimo 6 caracteres, com letra maiuscula, minuscula e caractere especial.');return value;}
+export const cpfAccountEmail=cpf=>String(cpf).replace(/\D/g,'')+'@f1world.online';
 export function createSupabaseAuth({db,engine,url,publishableKey,sessionKey,fetchImpl=fetch,local=false,now=()=>Date.now()}={}){
  const base=new URL(url);
  if(base.username||base.password||base.search||base.hash||base.pathname!=='/'||!(base.protocol==='https:'||local&&base.protocol==='http:'&&['localhost','127.0.0.1'].includes(base.hostname)))throw fail('SUPABASE_URL deve ser origem HTTPS valida.');
@@ -29,13 +31,19 @@ export function createSupabaseAuth({db,engine,url,publishableKey,sessionKey,fetc
    await db.query('INSERT INTO f1w.web_sessions(token_hash,user_id,encrypted_tokens,expires_at) VALUES($1,$2,$3,$4)',[hash(token),user.id,encrypt(tokens),new Date(now()+12*3600000).toISOString()]);
    return {token,user:profile};
  }
- async function login(email,password){validatePassword(password);return issue(await request('token?grant_type=password',{body:{email:String(email||'').trim().toLowerCase(),password}}));}
+ async function login(identifier,password){
+   if(typeof password!=='string'||password.length<1||password.length>256)throw fail('Senha invalida.');
+   const value=String(identifier||'').trim(),digits=value.replace(/\D/g,'');
+   const email=!/@/.test(value)&&/^\d{11}$/.test(digits)?cpfAccountEmail(digits):value.toLowerCase();
+   return issue(await request('token?grant_type=password',{body:{email,password}}));
+ }
  async function signup(input){
    validatePassword(input.password);
-   const name=String(input.name||'').trim(),phone=String(input.phone||'').trim(),email=String(input.email||'').trim().toLowerCase();
-   if(name.length<2||name.length>100||phone.length<8||phone.length>30||!/^\S+@\S+\.\S+$/.test(email)||email.length>200)throw fail('Dados de cadastro invalidos.');
+   const cpf=String(input.cpf||'').replace(/\D/g,''),phone=String(input.phone||'').trim(),name=String(input.name||'Participante').trim();
+   if(!/^\d{11}$/.test(cpf)||phone.length<8||phone.length>30||name.length<2||name.length>100)throw fail('Informe CPF, telefone e senha validos.');
+   const email=cpfAccountEmail(cpf);
    if(input.referralCode&&!await db.one('SELECT id FROM users WHERE referralCode=?',String(input.referralCode)))throw fail('Indicador inexistente.');
-   const tokens=await request('signup',{body:{email,password:input.password,data:{name,phone,...(input.referralCode?{referralCode:String(input.referralCode)}:{})}}});
+   const tokens=await request('signup',{body:{email,password:input.password,data:{name,phone,cpf,...(input.referralCode?{referralCode:String(input.referralCode)}:{})}}});
    if(!tokens.access_token)return {user:null,requiresEmailConfirmation:true};
    return issue(tokens);
  }
