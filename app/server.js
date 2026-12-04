@@ -20,8 +20,9 @@ export function createApp({ dataDir, now, sandbox = true, pixClient = null, publ
   if(backend==='supabase'&&(!providedEngine||!providedAuth))throw new Error('Supabase requer adapter e Auth.');
   const publicBase = publicBaseUrl ? (backend==='supabase' && /^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?\/$/.test(publicBaseUrl)?new URL(publicBaseUrl):publicHttpsUrl(publicBaseUrl)) : null;
   if (publicBase && (publicBase.pathname !== '/' || publicBase.search || publicBase.hash)) throw new Error('PUBLIC_BASE_URL deve conter somente a origem HTTPS.');
-  const pixConfigured = !sandbox && Boolean(pixClient && publicBase);
-  const payoutsEnabled = pixConfigured && allowAutomaticPayouts;
+  const pixConfigured = Boolean(pixClient && publicBase);
+  // Saque real continua exigindo ambiente marcado como producao (sandbox=false).
+  const payoutsEnabled = !sandbox && pixConfigured && allowAutomaticPayouts;
   if(backend==='sqlite'){
   dataDir ??= resolve(here, sandbox ? 'data' : 'data-live');
   mkdirSync(dataDir, { recursive: true });
@@ -204,8 +205,9 @@ export function createApp({ dataDir, now, sandbox = true, pixClient = null, publ
           if (path === '/api/action') {
             const { action, ...params } = payload;
             if (typeof action !== 'string') throw fail('Acao invalida.');
-            const createsPix = !sandbox && (action === 'deposit' || action === 'purchase' && params.wallet === 'pix');
+            const createsPix = pixConfigured && (action === 'deposit' || action === 'purchase' && params.wallet === 'pix');
             const paysOut = !sandbox && payoutsEnabled && action === 'withdraw';
+            if (action === 'sandbox_confirm' && pixConfigured) throw fail('Confirmacao manual indisponivel com provedor conectado.', 403);
             const cpf = String(params.cpf || user.cpf || '').replace(/\D/g, '');
             if (createsPix && !/^\d{11}$/.test(cpf)) throw fail('Informe o CPF para emitir a cobranca Pix.', 400);
             if (createsPix && (typeof params.requestId !== 'string' || !params.requestId)) throw fail('Identificador de operacao obrigatorio.', 400);
@@ -239,6 +241,7 @@ export function createApp({ dataDir, now, sandbox = true, pixClient = null, publ
       if (req.method !== 'GET' && req.method !== 'HEAD') throw fail('Metodo nao permitido.', 405);
       const files = {
         '/': 'public/index.html', '/index.html': 'public/index.html', '/app.js': 'public/app.js',
+        '/qr.js': 'public/qr.js',
         '/styles.css': 'public/styles.css', '/style.css': 'public/style.css', '/favicon.svg': 'public/favicon.svg',
         '/paddock.css': 'public/paddock.css', '/paddock-3d.js': 'public/paddock-3d.js', '/grid-night.webp': 'public/grid-night.webp',
         '/three.module.js': 'node_modules/three/build/three.module.js', '/three.core.js': 'node_modules/three/build/three.core.js'

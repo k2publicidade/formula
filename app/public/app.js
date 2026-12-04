@@ -86,12 +86,23 @@ const isSandbox = () => (state?.sandbox ?? runtime.sandbox) !== false;
 const pixReady = () => isSandbox() || Boolean(state?.pixConfigured ?? runtime.pixConfigured);
 const uncertainCharges = () => !isSandbox() && (state?.charges || []).some(c => ['submitting','unknown'].includes(c.status) || ['submitting','unknown'].includes(c.providerState));
 const canCreatePix = () => pixReady() && !uncertainCharges();
+const providerActive = () => Boolean(state?.pixConfigured ?? runtime.pixConfigured);
+function qrImageFor(payload) {
+  try {
+    if (typeof payload !== 'string' || payload.length < 20 || typeof qrcode !== 'function') return null;
+    const qr = qrcode(0, 'M');
+    qr.addData(payload);
+    qr.make();
+    const url = qr.createDataURL(6, 4);
+    return typeof url === 'string' && url.startsWith('data:image/') && url.length <= 2000000 ? url : null;
+  } catch { return null; }
+}
 function environmentBanner(auth = false) {
   if (isSandbox()) return '';
   return `<div class="sandbox-bar live-bar"><span><strong>AMBIENTE INTEGRADO</strong> · ${pixReady() ? 'Cobranças Pix conectadas ao provedor.' : 'Cobranças Pix aguardam configuração do provedor.'} Acompanhe o status de operações pendentes antes de repetir.</span>${auth ? '' : '<button class="text-link" data-action="rules">Ver regras</button>'}</div>`;
 }
 function cpfForCharge() {
-  return !isSandbox() && !state.user.cpf ? `<div data-charge-cpf>${field('CPF do pagador · cobrança Pix', 'cpf', { attrs: 'inputmode="numeric" maxlength="14" autocomplete="off"', note: 'Utilizado nesta cobrança. A chave Pix permanente será cadastrada no primeiro saque.' })}</div>` : '';
+  return providerActive() && !state.user.cpf ? `<div data-charge-cpf>${field('CPF do pagador · cobrança Pix', 'cpf', { attrs: 'inputmode="numeric" maxlength="14" autocomplete="off"', note: 'Utilizado nesta cobrança. A chave Pix permanente será cadastrada no primeiro saque.' })}</div>` : '';
 }
 function updatePurchaseCpf() {
   const form=dialog.querySelector('[data-form="purchase"]');
@@ -117,11 +128,11 @@ function chargeDetails(id) {
   if (!charge) return toast('Cobrança não encontrada. Atualize o painel.', true);
   const uncertain = ['submitting', 'unknown'].includes(charge.status) || ['submitting', 'unknown'].includes(charge.providerState);
   const qr = typeof charge.qrCode === 'string' ? charge.qrCode : '';
-  const image = safeQrImage(qr);
+  const image = safeQrImage(qr) || qrImageFor(qr);
   const url = safePaymentUrl(charge.paymentUrl);
   const instructions = uncertain ? '<div class="info-box warning"><strong>Conciliação necessária.</strong><p>Não gere novamente nem efetue novo pagamento. A confirmação da operação ainda é incerta. Atualize o painel e solicite conciliação ao administrador.</p></div>' : charge.status === 'failed' ? '<div class="info-box warning">O provedor informou falha. Confirme o resultado no extrato e com o suporte antes de criar outra cobrança.</div>' : charge.status === 'expired' ? '<div class="info-box warning">Cobrança expirada. Não efetue pagamento. Se você já pagou, solicite conciliação.</div>' : charge.status === 'completed' || charge.status === 'confirmed' ? '<div class="info-box">Pagamento confirmado. O crédito ou a aquisição está registrado no painel.</div>' : '<div class="info-box">Pague somente uma vez e aguarde a confirmação do provedor. O crédito acontece após a confirmação, sem confirmação manual.</div>';
   const payable = !uncertain && charge.status === 'pending';
-  showDialog('Detalhes da cobrança Pix', `<div class="review-value">${money(charge.amountCents)}</div><div class="summary"><div><span>Referência</span><strong class="break">${esc(charge.id)}</strong></div><div><span>Status</span>${statusPill(charge.status)}</div>${charge.providerState ? `<div><span>Estado no provedor</span><strong>${esc(charge.providerState)}</strong></div>` : ''}<div><span>Finalidade</span><strong>${charge.purpose === 'purchase' ? 'Compra de pacote' : 'Depósito em Compra'}</strong></div><div><span>Validade</span><strong>${date(charge.expiresAt)}</strong></div></div><div class="space-top">${instructions}</div>${!isSandbox() && payable ? `${image ? `<img class="pix-qr" src="${esc(image)}" alt="QR Code Pix fornecido pelo provedor">` : qr ? `<label class="field">Pix copia e cola<textarea readonly class="pix-code" id="pix-copy-value">${esc(qr)}</textarea></label>${button(`${icon('copy')} Copiar código Pix`, 'copy-pix', '', 'wide space-top')}` : ''}${url ? `<a class="button primary wide space-top" href="${esc(url)}" target="_blank" rel="noopener noreferrer">Abrir pagamento no provedor ↗</a>` : ''}${!qr && !url ? '<p class="form-note">Instruções de pagamento ainda não disponibilizadas. Atualize para consultar o status.</p>' : ''}` : ''}<div class="dialog-footer">${button('Fechar', 'close-dialog', '', 'ghost')}${button('Atualizar status', 'refresh-charge', `data-id="${esc(charge.id)}"`)}${isSandbox() && charge.status === 'pending' ? button('Confirmar pagamento', 'confirm-charge', `data-id="${esc(charge.id)}"`, 'primary') : ''}</div>`, true);
+  showDialog('Detalhes da cobrança Pix', `<div class="review-value">${money(charge.amountCents)}</div><div class="summary"><div><span>Referência</span><strong class="break">${esc(charge.id)}</strong></div><div><span>Status</span>${statusPill(charge.status)}</div>${charge.providerState ? `<div><span>Estado no provedor</span><strong>${esc(charge.providerState)}</strong></div>` : ''}<div><span>Finalidade</span><strong>${charge.purpose === 'purchase' ? 'Compra de pacote' : 'Depósito em Compra'}</strong></div><div><span>Validade</span><strong>${date(charge.expiresAt)}</strong></div></div><div class="space-top">${instructions}</div>${providerActive() && payable ? `${qr ? `${image ? `<img class="pix-qr" src="${esc(image)}" alt="QR Code Pix">` : ''}<label class="field">Pix copia e cola<textarea readonly class="pix-code" id="pix-copy-value">${esc(qr)}</textarea></label>${button(`${icon('copy')} Copiar código Pix`, 'copy-pix', '', 'wide space-top')}` : ''}${url ? `<a class="button primary wide space-top" href="${esc(url)}" target="_blank" rel="noopener noreferrer">Abrir pagamento no provedor ↗</a>` : ''}${!qr && !url ? '<p class="form-note">Instruções de pagamento ainda não disponibilizadas. Atualize para consultar o status.</p>' : ''}` : ''}<div class="dialog-footer">${button('Fechar', 'close-dialog', '', 'ghost')}${button('Atualizar status', 'refresh-charge', `data-id="${esc(charge.id)}"`)}${!providerActive() && charge.status === 'pending' ? button('Confirmar pagamento', 'confirm-charge', `data-id="${esc(charge.id)}"`, 'primary') : ''}</div>`, true);
   dialog.dataset.chargeId=String(charge.id);
 }
 
@@ -321,7 +332,7 @@ function walletsPage() {
 }
 function chargeTable(charges = state.charges || []) {
   if (!charges.length) return empty('Nenhuma cobrança gerada', 'Crie um depósito ou escolha Pix ao comprar um pacote.');
-  return `<div class="table-wrap"><table><thead><tr><th>Referência</th><th>Finalidade</th><th>Valor</th><th>Status</th><th>Ação</th></tr></thead><tbody>${charges.map(c => `<tr><td>${esc(String(c.id).slice(0, 10))}<span class="sub">${date(c.createdAt)}</span></td><td>${['purchase','package'].includes(c.purpose) ? 'Compra de pacote' : 'Depósito em Compra'}</td><td class="mono">${money(c.amountCents)}</td><td>${statusPill(c.status)}</td><td>${`<div class="row-actions">${button('Detalhes', 'charge-details', `data-id="${esc(c.id)}"`, 'small')}${isSandbox() && c.status === 'pending' ? button('Confirmar pagamento', 'confirm-charge', `data-id="${esc(c.id)}"`, 'small') : ''}</div>`}</td></tr>`).join('')}</tbody></table></div>`;
+  return `<div class="table-wrap"><table><thead><tr><th>Referência</th><th>Finalidade</th><th>Valor</th><th>Status</th><th>Ação</th></tr></thead><tbody>${charges.map(c => `<tr><td>${esc(String(c.id).slice(0, 10))}<span class="sub">${date(c.createdAt)}</span></td><td>${['purchase','package'].includes(c.purpose) ? 'Compra de pacote' : 'Depósito em Compra'}</td><td class="mono">${money(c.amountCents)}</td><td>${statusPill(c.status)}</td><td>${`<div class="row-actions">${button('Detalhes', 'charge-details', `data-id="${esc(c.id)}"`, 'small')}${!providerActive() && c.status === 'pending' ? button('Confirmar pagamento', 'confirm-charge', `data-id="${esc(c.id)}"`, 'small') : ''}</div>`}</td></tr>`).join('')}</tbody></table></div>`;
 }
 function depositPage() {
   return `${heading('DEPÓSITOS / CARTEIRA COMPRA', 'Prepare seu saldo de compra.', 'Depósitos não ativam pacotes nem geram bônus de indicação.')}<div class="columns-two"><section class="card"><div class="card-header"><h2>Novo depósito</h2>${icon('down')}</div><div class="card-body"><form class="form-stack" data-form="deposit">${field('Valor do depósito (R$)', 'amount', {type:'number',attrs:`min="${consolidated() ? 10 : 1}" max="1000000" step="0.01" inputmode="decimal" placeholder="0,00"`,note:consolidated() ? 'Mínimo: R$ 10,00.' : 'Mínimo operacional: R$ 1,00.'})}<div class="summary"><div><span>Destino</span><strong>Carteira de Compra</strong></div><div><span>Uso</span><strong>Apenas comprar pacotes</strong></div></div>${cpfForCharge()}<p class="form-note">${'Confira o valor antes de gerar a cobrança. Após pagar, aguarde a confirmação automática do provedor.'}</p>${chargeCreationNotice()}${formError}<button class="button primary wide" ${canCreatePix() ? '' : 'disabled'}>${'Gerar cobrança Pix'} ${icon('arrow')}</button></form></div></section><section class="card"><div class="card-header"><h2>Cobranças e confirmações</h2><span class="pill ${isSandbox() ? 'warning' : 'success'}">${'PIX'}</span></div>${chargeTable()}</section></div>`;
@@ -558,14 +569,14 @@ async function handleForm(form) {
   }
   if(type==='deposit') {
     if(!canCreatePix())throw new Error(uncertainCharges()?'Não gere novamente; conciliação necessária para a cobrança anterior.':'Provedor Pix não configurado.');
-    const result=await execute('deposit',{amountCents:cents(data.amount),...(!isSandbox() ? {cpf:data.cpf || state.user.cpf} : {}),requestId:idFor(form)},'Cobrança registrada. Confira os detalhes e o status antes de pagar.');
-    if(!isSandbox()&&result?.id)chargeDetails(result.id);
+    const result=await execute('deposit',{amountCents:cents(data.amount),...(providerActive() ? {cpf:data.cpf || state.user.cpf} : {}),requestId:idFor(form)},'Cobrança registrada. Confira os detalhes e o status antes de pagar.');
+    if(result?.id&&(result.qrCode||result.paymentUrl||providerActive()))chargeDetails(result.id);
     return;
   }
   if(type==='purchase') {
     if(data.wallet==='pix'&&!canCreatePix())throw new Error(uncertainCharges()?'Não gere novamente; conciliação necessária para a cobrança anterior.':'Provedor Pix não configurado.');
-    const result=await execute('purchase',{productId:form.dataset.id,wallet:data.wallet,...(!isSandbox() && data.wallet==='pix' ? {cpf:data.cpf || state.user.cpf} : {}),requestId:idFor(form)},data.wallet==='pix'?'Cobrança registrada. Consulte os detalhes antes de pagar.':'Pacote ativado.');
-    dialog.close();if(data.wallet==='pix'){location.hash='deposit';if(!isSandbox()&&result?.id)chargeDetails(result.id);}return;
+    const result=await execute('purchase',{productId:form.dataset.id,wallet:data.wallet,...(providerActive() && data.wallet==='pix' ? {cpf:data.cpf || state.user.cpf} : {}),requestId:idFor(form)},data.wallet==='pix'?'Cobrança registrada. Consulte os detalhes antes de pagar.':'Pacote ativado.');
+    dialog.close();if(data.wallet==='pix'){location.hash='deposit';if(result?.id&&(result.qrCode||result.paymentUrl||providerActive()))chargeDetails(result.id);}return;
   }
   if(type==='withdraw') {
     const gross=cents(data.amount),fee=consolidated()?0:Math.floor(gross*(data.wallet==='dividends'?7:5)/100);
@@ -679,7 +690,7 @@ setInterval(async()=>{
   // Preserve entered data and any operation in progress. The scheduler runs on the
   // server; this refresh only reflects persisted results in a quiet cockpit.
   if(!state||!session||busy||refreshInFlight||document.hidden)return;
-  if(dialog.open && dialog.dataset.chargeId && !isSandbox() && !document.activeElement?.matches('input,select,textarea')){
+  if(dialog.open && dialog.dataset.chargeId && providerActive() && !document.activeElement?.matches('input,select,textarea')){
     const id=dialog.dataset.chargeId;refreshInFlight=true;
     try{await loadState(false);render();if(dialog.open&&dialog.dataset.chargeId===id)chargeDetails(id);}catch(error){toast(error.message,true);}finally{refreshInFlight=false;}
     return;
@@ -688,6 +699,17 @@ setInterval(async()=>{
   refreshInFlight=true;
   try {await loadState();}catch(error){toast(error.message,true);}finally{refreshInFlight=false;}
 },30000);
+// Enquanto uma cobrança Pix real estiver aberta, consulta o provedor com
+// frequência para refletir a confirmação sem ação do participante.
+let chargeRefreshInFlight=false;
+setInterval(async()=>{
+  if(!state||!session||busy||refreshInFlight||chargeRefreshInFlight||document.hidden)return;
+  if(!(dialog.open&&dialog.dataset.chargeId&&providerActive()))return;
+  const openCharge=findCharge(dialog.dataset.chargeId);
+  if(!openCharge||openCharge.status!=='pending')return;
+  chargeRefreshInFlight=true;
+  try{await loadState(false);render();if(dialog.open&&dialog.dataset.chargeId)chargeDetails(dialog.dataset.chargeId);}catch{}finally{chargeRefreshInFlight=false;}
+},8000);
 
 async function init() {
   try {

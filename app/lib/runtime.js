@@ -49,7 +49,9 @@ export async function createRuntimeApp(env = process.env, factory, { jobs = true
   const backend = env.F1W_BACKEND || 'sqlite';
   if (!['sqlite', 'supabase'].includes(backend)) throw new Error('F1W_BACKEND invalido.');
   const pix = pixFromEnv(env);
-  const sandbox = !pix.pixClient;
+  // F1W_PIX_IN_SANDBOX permite cobrar Pix real mantendo o saldo simulado
+  // (estudo/demonstracao). Saques reais continuam exigindo banco supabase_live.
+  const sandbox = !pix.pixClient || env.F1W_PIX_IN_SANDBOX === 'true';
   const allowAutomaticPayouts = env.F1W_AUTOMATIC_PAYOUTS === 'true';
   const payoutFee = payoutFromEnv(env);
   if (backend === 'supabase') {
