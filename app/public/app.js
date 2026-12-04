@@ -102,7 +102,9 @@ function environmentBanner(auth = false) {
   return `<div class="sandbox-bar live-bar"><span><strong>AMBIENTE INTEGRADO</strong> · ${pixReady() ? 'Cobranças Pix conectadas ao provedor.' : 'Cobranças Pix aguardam configuração do provedor.'} Acompanhe o status de operações pendentes antes de repetir.</span>${auth ? '' : '<button class="text-link" data-action="rules">Ver regras</button>'}</div>`;
 }
 function cpfForCharge() {
-  return providerActive() && !state.user.cpf ? `<div data-charge-cpf>${field('CPF do pagador · cobrança Pix', 'cpf', { attrs: 'inputmode="numeric" maxlength="14" autocomplete="off"', note: 'Utilizado nesta cobrança. A chave Pix permanente será cadastrada no primeiro saque.' })}</div>` : '';
+  if (!providerActive()) return '';
+  const cpf = String(state.user.cpf || '').replace(/\D/g, '');
+  return `<div data-charge-cpf>${field('CPF do pagador · cobrança Pix', 'cpf', { value: cpf, attrs: 'inputmode="numeric" maxlength="14" autocomplete="off"', note: cpf ? 'CPF já cadastrado na sua conta. Para trocar, abra um ticket no Suporte.' : 'Informe o CPF do titular da conta que vai pagar o Pix.' })}</div>`;
 }
 function updatePurchaseCpf() {
   const form=dialog.querySelector('[data-form="purchase"]');
