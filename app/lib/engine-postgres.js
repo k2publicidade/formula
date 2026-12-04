@@ -51,6 +51,16 @@ export function createPostgresEngine({db, now = () => new Date(), sandbox = true
   } : null;
   const getRaw = async id => await one('SELECT * FROM users WHERE id=?', id);
   const getUser = async id => safeUser(await getRaw(id));
+  const registerCpf = async (userId, value) => await transaction(async () => {
+    const cpf = String(value || '').replace(/\D/g, '');
+    if (!/^\d{11}$/.test(cpf)) error('CPF invalido.');
+    const row = await getRaw(userId);
+    if (!row) error('Conta nao encontrada.', 404);
+    if (row.cpf) return getUser(userId);
+    await run('UPDATE f1w.users SET cpf=? WHERE id=?', cpf, userId);
+    await audit(userId, 'cpf_registered_on_charge');
+    return getUser(userId);
+  });
   const requireUser = async id => await getRaw(id) || error('Usuário não encontrado.', 404);
   const safeRecord = record => {
     if (!record) return null;
@@ -761,6 +771,7 @@ export function createPostgresEngine({db, now = () => new Date(), sandbox = true
   }
   return {
     provisionUser,
+    registerCpf,
     hasAdmin: async () => Boolean(await one("SELECT id FROM users WHERE role='admin' LIMIT 1")),
     getUser,
     state: async id => await transaction(async () => await state(id)),

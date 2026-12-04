@@ -211,6 +211,7 @@ export function createApp({ dataDir, now, sandbox = true, pixClient = null, publ
             const cpf = String(params.cpf || user.cpf || '').replace(/\D/g, '');
             if (createsPix && !/^\d{11}$/.test(cpf)) throw fail('Informe o CPF para emitir a cobranca Pix.', 400);
             if (createsPix && (typeof params.requestId !== 'string' || !params.requestId)) throw fail('Identificador de operacao obrigatorio.', 400);
+            if (createsPix && !user.cpf && typeof engine.registerCpf === 'function') await engine.registerCpf(user.id, cpf);
             let result = await engine.execute(user.id, action, params);
             if (createsPix) result = await dispatchCharge(result, user, cpf);
             if (paysOut) result = await dispatchPayout(result, user);

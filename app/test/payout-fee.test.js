@@ -76,3 +76,13 @@ test('PostgreSQL: provedor que paga menos que o prometido concilia e fica audita
   const audit = (await f.adminQuery("SELECT payload FROM f1w.audit WHERE action='payout_net_shortfall'")).rows[0];
   assert.equal(Number(audit.payload.shortfallCents), 10);
 });
+
+test('CPF informado na cobranca fica gravado no perfil uma unica vez', async t => {
+  const f = await pgFixture(t);
+  const user = await f.user();
+  assert.equal((await f.engine.getUser(user.id)).cpf, null);
+  await f.engine.registerCpf(user.id, '529.982.247-25');
+  assert.equal((await f.engine.getUser(user.id)).cpf, '52998224725');
+  await f.engine.registerCpf(user.id, '11144477735');
+  assert.equal((await f.engine.getUser(user.id)).cpf, '52998224725');
+});

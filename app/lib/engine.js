@@ -132,6 +132,16 @@ export function createEngine({ filename = ':memory:', now = () => new Date(), sa
     return getUser(user.id);
     });
   }
+  const registerCpf = (userId,value) => transaction(() => {
+    requireUser(userId);
+    const cpf=String(value||'').replace(/\D/g,'');
+    if(!/^\d{11}$/.test(cpf)) error('CPF inválido.');
+    const current=one('SELECT cpf FROM users WHERE id=?',userId);
+    if(current?.cpf) return getUser(userId);
+    run('UPDATE users SET cpf=? WHERE id=?',cpf,userId);
+    audit(userId,'cpf_registered_on_charge');
+    return getUser(userId);
+  });
   const setPasswordHash = (userId,passwordHash) => transaction(() => {requireUser(userId);run('UPDATE users SET passwordHash=? WHERE id=?',text(passwordHash,1,1000),userId);audit(userId,'password_reset');});
 
   function consumeCap(pkg,amount,kind,key,at) {
@@ -516,5 +526,5 @@ export function createEngine({ filename = ':memory:', now = () => new Date(), sa
     }
     return result;
   }
-  return {register,bootstrapAdmin,hasAdmin:()=>Boolean(one("SELECT id FROM users WHERE role='admin' LIMIT 1")),findUserByEmail:email=>one('SELECT * FROM users WHERE email=?',String(email).trim().toLowerCase()),getUser,setPasswordHash,state,execute,processDue,claimChargeSubmission,recordChargeProvider,markChargeSubmission,verifyChargeWebhook,findChargeByProviderTransaction,applyPixPayment,claimWithdrawalSubmission,recordWithdrawalProvider,markWithdrawalSubmission,verifyWithdrawalWebhook,applyPixPayout,close:()=>db.close()};
+  return {register,bootstrapAdmin,hasAdmin:()=>Boolean(one("SELECT id FROM users WHERE role='admin' LIMIT 1")),findUserByEmail:email=>one('SELECT * FROM users WHERE email=?',String(email).trim().toLowerCase()),getUser,setPasswordHash,registerCpf,state,execute,processDue,claimChargeSubmission,recordChargeProvider,markChargeSubmission,verifyChargeWebhook,findChargeByProviderTransaction,applyPixPayment,claimWithdrawalSubmission,recordWithdrawalProvider,markWithdrawalSubmission,verifyWithdrawalWebhook,applyPixPayout,close:()=>db.close()};
 }
