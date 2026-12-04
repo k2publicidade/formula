@@ -1,7 +1,9 @@
 # Deploy na Vercel — domínio f1word.online
 
-Estado em 03/12/2026. Nenhum deploy foi publicado ainda: o projeto existe, o domínio
-está anexado, mas o DNS ainda aponta para o parking da Hostinger.
+Estado em 04/12/2026. Deploy de produção publicado e no ar em `https://f1word.online`
+(`/api/health` responde `backend: supabase`, `sandbox: true`). O DNS já aponta para a
+Vercel e não usa mais o parking da Hostinger. O roteiro abaixo fica como registro da
+configuração; a única parte ainda não aplicada é a virada para Pix real.
 
 ## O que já está feito
 
@@ -17,11 +19,11 @@ O domínio está registrado na Hostinger e usa os nameservers de parking
 `lunar.dns-parking.com` / `solar.dns-parking.com`, com `A @ -> 2.57.91.91`
 (página de estacionamento).
 
-## DNS a aplicar no hPanel da Hostinger
+## DNS a aplicar no hPanel da Hostinger (concluído)
 
-Domínios → `f1word.online` → DNS / Nameservers (manter os nameservers da Hostinger;
-não trocar para `ns1/ns2.vercel-dns.com` — assim o e-mail/SMTP futuro continua no
-mesmo painel).
+Domínios → `f1word.online` → DNS / Nameservers (mantidos os nameservers da Hostinger;
+não trocar para `ns1/ns2.vercel-dns.com` — o e-mail/SMTP futuro continua no painel).
+Os registros abaixo já estão aplicados; o domínio responde pela Vercel.
 
 1. Apagar o registro `A` de `@` com valor `2.57.91.91`.
 2. Criar `A` — nome `@` — valor `216.198.79.1`.
@@ -52,12 +54,19 @@ Environment Variables), com `vercel env add <NOME> --environment production`:
 | `F1W_DATABASE_URL` | connection string do papel `f1w_app` pelo pooler (session, porta 5432) |
 | `F1W_DATABASE_CA` | cadeia CA do Supabase em PEM (`\n` escapado); alternativa hospedada ao `_CA_FILE` |
 | `F1W_DATABASE_CA_FILE` | opcional; apenas em servidor local, não existe na Vercel |
-| `CRON_SECRET` | protege `/api/cron` (agendado a cada 5 min no `vercel.json`) |
-| `LIVE_PIX_ENABLED` | `false` até liberar o Pix real |
+| `CRON_SECRET` | protege `/api/cron` (o agendamento precisa ser externo: o `vercel.json` não declara `crons`) |
+| `LIVE_PIX_ENABLED` | `false`/ausente até liberar o Pix real |
+| `TWOPP_BASE_URL` | origem HTTPS da API da conta (`https://2pp.online`) |
+| `TWOPP_API_KEY` / `TWOPP_API_SECRET` | credenciais da 2PP (gravadas como Secret) |
+| `TWOPP_WEBHOOK_SECRET` | segredo `whsec_…` usado no HMAC do webhook |
+| `F1W_AUTOMATIC_PAYOUTS` | `true` habilita o envio automático de saques em modo real |
+| `F1W_PAYOUT_FEE_BPS` / `F1W_PAYOUT_FEE_FIXED_CENTS` | estimativa da tarifa da 2PP no saque (0 = sem ampliação) |
 
 Com `LIVE_PIX_ENABLED=true` o runtime também exige `TWOPP_BASE_URL`, `TWOPP_API_KEY`,
 `TWOPP_API_SECRET`, `TWOPP_WEBHOOK_SECRET` — e o banco precisa estar marcado como
-`supabase_live`, senão a aplicação recusa iniciar.
+`supabase_live`, senão a aplicação recusa iniciar. O modo real exige ainda
+`F1W_DATABASE_CA` presente (verificação TLS do banco) e aceita `F1W_AUTOMATIC_PAYOUTS=true`
+para enviar saques automaticamente.
 
 ## Supabase Auth
 

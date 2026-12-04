@@ -9,6 +9,15 @@ const secret = (env, name) => {
   return String(env[name] || '').trim();
 };
 
+export function payoutFromEnv(env = process.env) {
+  const bps = Number.parseInt(String(env.F1W_PAYOUT_FEE_BPS ?? '0'), 10);
+  const fixedCents = Number.parseInt(String(env.F1W_PAYOUT_FEE_FIXED_CENTS ?? '0'), 10);
+  return {
+    bps: Number.isInteger(bps) && bps >= 0 && bps < 10000 ? bps : 0,
+    fixedCents: Number.isInteger(fixedCents) && fixedCents >= 0 ? fixedCents : 0,
+  };
+}
+
 export function pixFromEnv(env = process.env) {
   if (env.LIVE_PIX_ENABLED !== 'true') return { pixClient: null, webhookSecret: null, publicBaseUrl: null };
   const baseUrl = String(env.TWOPP_BASE_URL || '').trim();
@@ -26,23 +35,33 @@ export function pixFromEnv(env = process.env) {
 
 export async function createRuntimeApp(env = process.env, factory, { jobs = true, hosted = false } = {}) {
   if (typeof factory !== 'function') throw new Error('Fabrica HTTP necessaria.');
-  if (hosted && (env.F1W_BACKEND !== 'supabase' || env.LIVE_PIX_ENABLED === 'true' ||
-      env.F1W_DATABASE_LOCAL === 'true' || !env.PUBLIC_BASE_URL?.startsWith('https://'))) {
-    throw new Error('A hospedagem exige Supabase de homologacao e origem HTTPS.');
+  const live = env.LIVE_PIX_ENABLED === 'true';
+  // Hospedagem publica: Supabase com TLS e origem HTTPS. O Pix real nao e
+  // proibido por definicao; depende das credenciais completas do provedor
+  // (pixFromEnv) e do marcador supabase_live no banco.
+  if (hosted && (env.F1W_BACKEND !== 'supabase' || env.F1W_DATABASE_LOCAL === 'true' ||
+      !env.PUBLIC_BASE_URL?.startsWith('https://'))) {
+    throw new Error('A hospedagem exige Supabase com origem HTTPS.');
+  }
+  if (hosted && live && !env.F1W_DATABASE_CA && !env.F1W_DATABASE_CA_FILE) {
+    throw new Error('Pix real hospedado exige F1W_DATABASE_CA para verificar o TLS do banco.');
   }
   const backend = env.F1W_BACKEND || 'sqlite';
   if (!['sqlite', 'supabase'].includes(backend)) throw new Error('F1W_BACKEND invalido.');
   const pix = pixFromEnv(env);
   const sandbox = !pix.pixClient;
+  const allowAutomaticPayouts = env.F1W_AUTOMATIC_PAYOUTS === 'true';
+  const payoutFee = payoutFromEnv(env);
   if (backend === 'supabase') {
     const { createSupabaseAppFromEnv } = await import('./supabase-app.js');
-    return createSupabaseAppFromEnv(env, factory, { ...pix, sandbox, jobs });
+    return createSupabaseAppFromEnv(env, factory, { ...pix, sandbox, jobs, allowAutomaticPayouts, payoutFee });
   }
   return factory({
     dataDir: env.F1W_DATA_DIR || undefined,
-    sandbox, jobs,
+    sandbox, jobs, payoutFee,
     pixClient: pix.pixClient,
     webhookSecret: pix.webhookSecret,
     publicBaseUrl: pix.publicBaseUrl,
+    allowAutomaticPayouts,
   });
 }

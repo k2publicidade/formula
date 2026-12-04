@@ -579,8 +579,13 @@ export function createPostgresEngine({db, now = () => new Date(), sandbox = true
       if (table === 'charges') {
         if (input.amountCents !== row.amountCents) error('Valor Pix divergente.', 409);
       } else {
-        if (!Number.isSafeInteger(input.amountCents) || input.amountCents < 0 || input.amountCents > row.grossCents) error('Valor Pix divergente.', 409);
-        if (input.grossCents !== undefined && input.grossCents !== row.grossCents) error('Valor Pix divergente.', 409);
+        // amountCents = liquido que o destinatario recebeu (netAmount).
+        // grossCents = valor efetivamente enviado ao provedor: pode ser maior
+        // que o bruto do ledger quando a tarifa da 2PP e repassada no envio.
+        if (!Number.isSafeInteger(input.amountCents) || input.amountCents < 0) error('Valor Pix divergente.', 409);
+        if (input.status === 'COMPLETED' && input.amountCents <= 0) error('Valor Pix divergente.', 409);
+        if (input.grossCents !== undefined && (!Number.isSafeInteger(input.grossCents) ||
+            input.grossCents < input.amountCents || input.grossCents < row.netCents)) error('Valor Pix divergente.', 409);
       }
       await attachProviderTransaction(table, row, input.transactionId);
       const prior = await one('SELECT * FROM provider_events WHERE eventKey=?', eventKey);
@@ -607,8 +612,18 @@ export function createPostgresEngine({db, now = () => new Date(), sandbox = true
         } else {
           await debit(row.userId, 'reserved', row.grossCents, 'provider_payout:' + input.transactionId, 'withdraw_' + target, 'Resultado Pix', at);
           if (input.status === 'FAILED') await entry(row.userId, 'withdraw_rejected', row.wallet, row.grossCents, 'provider_refund:' + input.transactionId, 'Devolucao de reserva', at, 'reserved');
-          const gatewayFee = input.status === 'COMPLETED' ? Math.max(0, row.grossCents - input.amountCents) : 0;
+          const sentCents = Number.isSafeInteger(input.grossCents) ? input.grossCents : row.netCents;
+          const gatewayFee = input.status === 'COMPLETED' ? Math.max(0, sentCents - input.amountCents) : 0;
           await run('UPDATE withdrawals SET status=?,updatedAt=?,gatewayFee=? WHERE id=?', target, iso(at), gatewayFee, row.id);
+          if (input.status === 'COMPLETED' && input.amountCents < row.netCents) {
+            await audit(null, 'payout_net_shortfall', {
+              withdrawalId: row.id,
+              transactionId: input.transactionId,
+              promisedCents: row.netCents,
+              receivedCents: input.amountCents,
+              shortfallCents: row.netCents - input.amountCents
+            }, at);
+          }
         }
         await db.query('UPDATE f1w.pix_operations SET provider_state=$1,provider_status=$2,updated_at=$3 WHERE id=$4', [input.status === 'COMPLETED' ? 'completed' : 'failed', input.status, iso(at), row.operationId]);
         applied = true;

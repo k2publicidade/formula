@@ -5,7 +5,7 @@ import { fileURLToPath } from 'node:url';
 import { createEngine } from './lib/engine.js';
 import { createAuth, hashPassword, verifyPassword } from './lib/auth.js';
 import { randomBytes } from 'node:crypto';
-import { createTwoPPClient, publicHttpsUrl, parseCents, parseProviderEvent, verifyWebhookSignature } from './lib/pix-provider.js';
+import { createTwoPPClient, publicHttpsUrl, parseCents, parseProviderEvent, payoutAmountCents, verifyWebhookSignature } from './lib/pix-provider.js';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const fail = (message, status = 400) => Object.assign(new Error(message), { status });
@@ -15,7 +15,7 @@ const safe = u => {
   return rest;
 };
 
-export function createApp({ dataDir, now, sandbox = true, pixClient = null, publicBaseUrl = null, resetLogger = console.log, backend='sqlite', engine:providedEngine, auth:providedAuth, jobs=true, webhookSecret = null, allowAutomaticPayouts = false } = {}) {
+export function createApp({ dataDir, now, sandbox = true, pixClient = null, publicBaseUrl = null, resetLogger = console.log, backend='sqlite', engine:providedEngine, auth:providedAuth, jobs=true, webhookSecret = null, allowAutomaticPayouts = false, payoutFee = {bps:0,fixedCents:0} } = {}) {
   if (!sandbox && (!pixClient || !publicBaseUrl)) throw new Error('Integracao Pix real nao configurada. Somente homologacao local disponivel.');
   if(backend==='supabase'&&(!providedEngine||!providedAuth))throw new Error('Supabase requer adapter e Auth.');
   const publicBase = publicBaseUrl ? (backend==='supabase' && /^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?\/$/.test(publicBaseUrl)?new URL(publicBaseUrl):publicHttpsUrl(publicBaseUrl)) : null;
@@ -96,7 +96,10 @@ export function createApp({ dataDir, now, sandbox = true, pixClient = null, publ
     const webhookUrl = `${publicBase.origin}/api/webhooks/pix/withdraw/${encodeURIComponent(withdrawal.id)}/${callbackToken}`;
     const document = withdrawal.cpf || String(user.cpf || '').replace(/\D/g, '');
     try {
-      const result = await pixClient.createPayout({ amountCents: withdrawal.netCents, pixKey: document, customerDocument: document, webhookUrl });
+      // A 2PP desconta a tarifa do valor enviado. O envio e ampliado pela
+      // estimativa configurada para o participante receber o liquido prometido.
+      const sentCents = payoutAmountCents(withdrawal.netCents, payoutFee);
+      const result = await pixClient.createPayout({ amountCents: sentCents, pixKey: document, customerDocument: document, webhookUrl });
       return engine.recordWithdrawalProvider(withdrawal.id, result);
     } catch (error) {
       return engine.markWithdrawalSubmission(withdrawal.id, { state: ['definitive','rate_limited'].includes(error.kind) ? 'failed' : 'unknown', errorCode: error.code || 'UNKNOWN', retryAfter: error.retryAfter ? new Date(Date.now() + error.retryAfter * 1000).toISOString() : null });

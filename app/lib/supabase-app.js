@@ -8,7 +8,7 @@ const value=(env,key)=>{
   if(env[key]) return String(env[key]).trim();
   throw new Error('Configuracao ausente: '+key);
 };
-export async function createSupabaseAppFromEnv(env=process.env,appFactory,{sandbox=true,pixClient=null,webhookSecret=null,publicBaseUrl=null,jobs=false}={}){
+export async function createSupabaseAppFromEnv(env=process.env,appFactory,{sandbox=true,pixClient=null,webhookSecret=null,publicBaseUrl=null,jobs=false,allowAutomaticPayouts=false,payoutFee={bps:0,fixedCents:0}}={}){
  if(typeof appFactory!=='function')throw new Error('Fabrica HTTP necessaria.');
  if(!env.SUPABASE_URL)throw new Error('Configuracao ausente: SUPABASE_URL');
  const origin=publicBaseUrl||env.PUBLIC_BASE_URL;
@@ -26,6 +26,6 @@ export async function createSupabaseAppFromEnv(env=process.env,appFactory,{sandb
    if(mode.value!=='supabase_live'&&!sandbox)throw new Error('Banco de homologacao recusou Pix real; publique o marcador supabase_live.');
    const engine=createPostgresEngine({db,sandbox});
    const auth=createSupabaseAuth({db,engine,url:env.SUPABASE_URL,publishableKey,sessionKey,local});
-   return appFactory({backend:'supabase',engine,auth,sandbox,jobs,pixClient,webhookSecret,publicBaseUrl:new URL(origin).href});
+   return appFactory({backend:'supabase',engine,auth,sandbox,jobs,pixClient,webhookSecret,allowAutomaticPayouts,payoutFee,publicBaseUrl:new URL(origin).href});
  }catch(error){await db.close();throw error;}
 }

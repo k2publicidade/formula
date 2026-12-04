@@ -26,6 +26,18 @@ export function parseCents(value) {
   return amount;
 }
 
+// O provedor desconta a tarifa do valor enviado no saque; para o participante
+// receber exatamente `netCents`, o valor enviado precisa incluir a estimativa
+// da tarifa (percentual sobre o enviado, mais parcela fixa).
+export function payoutAmountCents(netCents, { bps = 0, fixedCents = 0 } = {}) {
+  if (!Number.isSafeInteger(netCents) || netCents <= 0) return netCents;
+  const rate = Number.isInteger(bps) && bps > 0 && bps < 10000 ? bps : 0;
+  const fixed = Number.isInteger(fixedCents) && fixedCents > 0 ? fixedCents : 0;
+  const grossedUp = rate ? Math.ceil((netCents * 10000) / (10000 - rate)) : netCents;
+  const total = grossedUp + fixed;
+  return total > 10000000000 ? netCents : total;
+}
+
 export function providerOrigin(value) {
   let url;
   try { url = new URL(value); } catch { throw new PixProviderError('Endereco da API 2PP invalido.', { kind: 'definitive', code: 'INVALID_BASE_URL' }); }
