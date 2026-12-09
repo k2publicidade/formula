@@ -182,7 +182,7 @@ export function createApp({ dataDir, now, sandbox = true, pixClient = null, publ
             return send(res, 201, { user: safe(created) }, { 'Set-Cookie': cookie(auth.issue(created.id)) });
           }
           if (path === '/api/login') {
-            const found = engine.findUserByEmail(String(payload.email || '').trim().toLowerCase());
+            const found = engine.findUserByEmail(String(payload.identifier || payload.email || '').trim().toLowerCase());
             if (!verifyPassword(payload.password, found?.passwordHash)) throw fail('E-mail ou senha invalidos.', 401);
             return send(res, 200, { user: safe(engine.getUser(found.id)) }, { 'Set-Cookie': cookie(auth.issue(found.id)) });
           }
