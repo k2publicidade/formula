@@ -254,6 +254,7 @@ export function createApp({ dataDir, now, sandbox = true, pixClient = null, publ
       res.writeHead(200, { 'Content-Type': types[extname(name)], 'Cache-Control': 'no-cache' });
       res.end(req.method === 'HEAD' ? undefined : readFileSync(name));
     } catch (error) {
+      if (!error.status) console.error('[api] '+String(req.url||'').slice(0,80)+' '+(error.code||'')+' '+String(error.message||'').slice(0,180));
       const status = error.status && error.status >= 400 && error.status < 600 ? error.status : 400;
       send(res, backend==='supabase'&&!error.status?503:status, { error: backend==='supabase'&&!error.status?'Falha na persistencia. Confira o estado antes de repetir.':error.message || 'Falha na operacao.' });
     }
