@@ -1,5 +1,6 @@
 // Port async revisavel do motor 0.2.1. Consulte tools/port-postgres-engine.mjs.
 import {randomUUID, createHash, timingSafeEqual} from 'node:crypto';
+import {isComingSoon} from './catalog.js';
 const DAY = 86400000;
 const iso = value => new Date(value).toISOString();
 const error = (message, status = 400) => {
@@ -255,6 +256,7 @@ export function createPostgresEngine({db, now = () => new Date(), sandbox = true
           {
             const product = await one('SELECT * FROM products WHERE id=?', String(payload.productId));
             if (!product?.available) error('Produto indisponível.');
+            if (isComingSoon(product.id)) error('Este pacote será liberado em breve e ainda não está à venda.', 409);
             const wallet = payload.wallet;
             if (consolidated && (wallet !== 'purchase' || !product.id.startsWith('f1w-'))) error('A compra exige saldo na Carteira Compra e um pacote do catálogo atual.');
             if (!['purchase', 'dividends', 'team', 'pix'].includes(wallet)) error('Escolha uma única carteira ou Pix.');
@@ -706,7 +708,8 @@ export function createPostgresEngine({db, now = () => new Date(), sandbox = true
       unilevelRates: consolidated ? await unilevelRates() : undefined,
       products: (await all(consolidated ? "SELECT * FROM products WHERE id LIKE 'f1w-%' ORDER BY priceCents" : 'SELECT * FROM products ORDER BY priceCents')).map(p => ({
         ...p,
-        available: Boolean(p.available)
+        available: Boolean(p.available),
+        comingSoon: isComingSoon(p.id)
       })),
       packages: await Promise.all((await all('SELECT * FROM packages WHERE userId=? ORDER BY activatedAt DESC,id', userId)).map(packageView)),
       ledger: await all('SELECT * FROM ledger WHERE userId=? ORDER BY createdAt DESC,rowid DESC LIMIT 1000', userId),

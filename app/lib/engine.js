@@ -2,6 +2,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { randomUUID, createHash, timingSafeEqual } from 'node:crypto';
 import { mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
+import { isComingSoon } from './catalog.js';
 
 const DAY = 86400000;
 const iso = value => new Date(value).toISOString();
@@ -253,6 +254,7 @@ export function createEngine({ filename = ':memory:', now = () => new Date(), sa
         case 'purchase': {
           const product=one('SELECT * FROM products WHERE id=?',String(payload.productId));
           if(!product?.available) error('Produto indisponível.');
+          if(isComingSoon(product.id)) error('Este pacote será liberado em breve e ainda não está à venda.',409);
           const wallet=payload.wallet;
           if(!['purchase','dividends','team','pix'].includes(wallet)) error('Escolha uma única carteira ou Pix.');
           const snapshot={...product,paidCents:Math.floor(product.priceCents*(10000-product.discountBps)/10000)};
@@ -518,7 +520,7 @@ export function createEngine({ filename = ':memory:', now = () => new Date(), sa
     const today=dateKey(at), yesterday=dateKey(Number(at)-DAY), memberIds=new Set(members.map(m=>m.id));
     let todayCents=0,yesterdayCents=0;
     for(const p of all('SELECT userId,paidCents,activatedAt FROM packages')) if(memberIds.has(p.userId)) {const day=dateKey(p.activatedAt);if(day===today)todayCents+=p.paidCents;if(day===yesterday)yesterdayCents+=p.paidCents;}
-    const result={user:safeUser(user),sandbox,now:iso(at),wallets:Object.fromEntries(['purchase','dividends','blocked','team','reserved'].map(w=>[w,balance(userId,w)])),products:all('SELECT * FROM products ORDER BY priceCents').map(p=>({...p,available:Boolean(p.available)})),packages:all('SELECT * FROM packages WHERE userId=? ORDER BY activatedAt DESC,id',userId).map(packageView),ledger:all('SELECT * FROM ledger WHERE userId=? ORDER BY createdAt DESC,rowid DESC LIMIT 1000',userId),withdrawals:all('SELECT * FROM withdrawals WHERE userId=? ORDER BY createdAt DESC',userId).map(safeRecord),charges:all('SELECT * FROM charges WHERE userId=? ORDER BY createdAt DESC',userId).map(chargeView),tickets:all('SELECT * FROM tickets WHERE userId=? ORDER BY createdAt DESC',userId),network:{total:members.length,active:members.filter(m=>m.active).length,todayCents,yesterdayCents,members},commissions:all('SELECT * FROM commissions WHERE receiverId=? ORDER BY createdAt DESC LIMIT 1000',userId),provisionalRules:true};
+    const result={user:safeUser(user),sandbox,now:iso(at),wallets:Object.fromEntries(['purchase','dividends','blocked','team','reserved'].map(w=>[w,balance(userId,w)])),products:all('SELECT * FROM products ORDER BY priceCents').map(p=>({...p,available:Boolean(p.available),comingSoon:isComingSoon(p.id)})),packages:all('SELECT * FROM packages WHERE userId=? ORDER BY activatedAt DESC,id',userId).map(packageView),ledger:all('SELECT * FROM ledger WHERE userId=? ORDER BY createdAt DESC,rowid DESC LIMIT 1000',userId),withdrawals:all('SELECT * FROM withdrawals WHERE userId=? ORDER BY createdAt DESC',userId).map(safeRecord),charges:all('SELECT * FROM charges WHERE userId=? ORDER BY createdAt DESC',userId).map(chargeView),tickets:all('SELECT * FROM tickets WHERE userId=? ORDER BY createdAt DESC',userId),network:{total:members.length,active:members.filter(m=>m.active).length,todayCents,yesterdayCents,members},commissions:all('SELECT * FROM commissions WHERE receiverId=? ORDER BY createdAt DESC LIMIT 1000',userId),provisionalRules:true};
     if(user.role==='admin') {
       const users=all('SELECT * FROM users ORDER BY createdAt').map(u=>({...safeUser(u),wallets:Object.fromEntries(['purchase','dividends','blocked','team','reserved'].map(w=>[w,balance(u.id,w)]))}));
       const packages=all('SELECT * FROM packages ORDER BY activatedAt DESC').map(packageView);

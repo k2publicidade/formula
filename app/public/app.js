@@ -41,6 +41,10 @@ const garageTeams = {
   'f1w-red-bull-racing': ['Nightfall GP','824ef0'], 'f1w-mercedes': ['Silverline Motorsport','46c3c7'],
   'f1w-mclaren': ['Ember Racing','ed763e'], 'f1w-ferrari': ['Rosso Veloce','f04a42']
 };
+// Grupos oficiais. Deixe vazio para exibir o botao como "em breve" ate o link
+// ser publicado; basta colar a URL do convite para o botao ficar ativo.
+const communityLinks = { whatsapp: '', telegram: '' };
+const comingSoon = product => Boolean(product?.comingSoon);
 const paths = {
   grid: '<rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/>',
   products: '<path d="m12 3 9 5-9 5-9-5 9-5Z"/><path d="m3 12 9 5 9-5M3 16l9 5 9-5"/>',
@@ -61,7 +65,9 @@ const paths = {
   close: '<path d="m6 6 12 12M6 18 18 6"/>',
   check: '<path d="m5 12 4 4L19 6"/>',
   list: '<path d="M8 5h13M8 12h13M8 19h13M3 5h.1M3 12h.1M3 19h.1"/>',
-  lock: '<rect x="4" y="10" width="16" height="11" rx="2"/><path d="M8 10V6a4 4 0 0 1 8 0v4M12 14v3"/>'
+  lock: '<rect x="4" y="10" width="16" height="11" rx="2"/><path d="M8 10V6a4 4 0 0 1 8 0v4M12 14v3"/>',
+  whatsapp: '<path d="M20.5 11.7A8.5 8.5 0 0 1 7.7 19.4L3 20.7l1.4-4.5A8.5 8.5 0 1 1 20.5 11.7Z"/><path d="M8.7 8.3c.4 3.1 2.7 5.4 5.8 5.8l.9-1.5-1.9-1-.9.8c-.9-.4-1.7-1.2-2.1-2.1l.8-.9-1-1.9-1.6.8Z"/>',
+  telegram: '<path d="M21 3.6 2.9 10.8l5.2 2.1 1.6 6.3 3.1-3.8 4.6 3.3L21 3.6Z"/><path d="m8.1 12.9 9-7.3-5.9 8.3"/>'
 };
 const icon = name => `<span class="icon" aria-hidden="true"><svg viewBox="0 0 24 24">${paths[name] || paths.grid}</svg></span>`;
 const esc = value => String(value ?? '').replace(/[&<>"']/g, character => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[character]));
@@ -305,10 +311,17 @@ function activity(items = state.ledger || []) {
   return `<div class="activity-list">${items.slice(0, 6).map(x => `<div class="activity-item"><div class="activity-icon">${icon(Number(x.amountCents) >= 0 ? 'down' : 'up')}</div><div class="activity-body"><strong>${esc(x.description || kindName(x.kind))}</strong><small>${esc(labelWallet(x.wallet))} · ${date(x.createdAt)}</small></div><span class="activity-amount ${Number(x.amountCents) >= 0 ? 'positive' : ''}">${Number(x.amountCents) > 0 ? '+' : ''}${money(x.amountCents)}</span></div>`).join('')}</div>`;
 }
 function referralCard() { return `<section class="card referral-card"><div class="eyebrow red">SUA REDE COMEÇA AQUI</div><h3>Compartilhe seu link</h3><p>O cadastro pelo link mantém o vínculo da indicação. ${consolidated() ? 'Receba comissões de compras da rede enquanto tiver um pacote ativo.' : 'Bônus dependem de qualificação e teto disponível.'}</p><div class="copy-field"><input aria-label="Seu link de indicação" value="${esc(referralLink())}" readonly>${button(icon('copy'), 'copy-ref', 'aria-label="Copiar link de indicação"', 'icon-only')}</div></section>`; }
+function communityCard() {
+  const channels = [['whatsapp','WhatsApp',communityLinks.whatsapp],['telegram','Telegram',communityLinks.telegram]];
+  const actions = channels.map(([key,label,url]) => url
+    ? `<a class="button ${key}" href="${esc(url)}" target="_blank" rel="noopener noreferrer">${icon(key)}<span>Entrar no grupo ${label}</span></a>`
+    : `<span class="button ${key} is-pending" aria-disabled="true">${icon(key)}<span>${label} · em breve</span></span>`).join('');
+  return `<section class="card community-card" aria-label="Grupos oficiais"><div class="community-copy"><div class="eyebrow red">COMUNIDADE OFICIAL</div><h2>Entre no grupo e fique por dentro</h2><p>Avisos da operação, corridas e atendimento direto com a equipe.</p></div><div class="community-actions">${actions}</div></section>`;
+}
 function dashboard() {
   const name = String(state.user.name || '').split(' ')[0];
   const packages = state.packages || [];
-  return `${heading('VISÃO GERAL / SEU COCKPIT', `Olá, ${esc(name)}.`, 'Acompanhe seus saldos, pacotes e cada movimento da sua rede.', '<a class="button primary" href="#products">'+icon('products')+'<span>Explorar boxes</span></a>')}${racePanel()}${walletCards()}${networkStats()}<div class="dashboard-columns"><section><div class="section-heading"><h2>Meus pacotes</h2><span class="muted">${packages.filter(p => p.status === 'active').length} ativos / ${packages.length} aquisições</span></div>${packageCards(packages)}${packages.length > 5 ? '<a class="button ghost wide space-top" href="#wallets">Ver todos os pacotes</a>' : ''}</section><aside><section class="card"><div class="card-header"><h3>Últimas movimentações</h3><a class="text-link small" href="#wallets">Extrato</a></div>${activity()}</section>${referralCard()}</aside></div>`;
+  return `${heading('VISÃO GERAL / SEU COCKPIT', `Olá, ${esc(name)}.`, 'Acompanhe seus saldos, pacotes e cada movimento da sua rede.', '<a class="button primary" href="#products">'+icon('products')+'<span>Explorar boxes</span></a>')}${communityCard()}${racePanel()}${walletCards()}${networkStats()}<div class="dashboard-columns"><section><div class="section-heading"><h2>Meus pacotes</h2><span class="muted">${packages.filter(p => p.status === 'active').length} ativos / ${packages.length} aquisições</span></div>${packageCards(packages)}${packages.length > 5 ? '<a class="button ghost wide space-top" href="#wallets">Ver todos os pacotes</a>' : ''}</section><aside><section class="card"><div class="card-header"><h3>Últimas movimentações</h3><a class="text-link small" href="#wallets">Extrato</a></div>${activity()}</section>${referralCard()}</aside></div>`;
 }
 function productsPage() {
   const intro = consolidated() ? 'Confira as condições de cada plano. A taxa e o teto de cada pacote já estão definidos abaixo.' : 'Compare preços, taxas e ciclos dos pacotes.';
@@ -316,13 +329,15 @@ function productsPage() {
     const discount = Number(p.discountBps) || 0;
     const finalPrice = Math.floor(p.priceCents * (10000-discount) / 10000);
     const [title, paint] = garageTeams[p.id] || [p.name, 'd92b36'];
-    return `<article class="card product-card garage-card" style="--team:#${paint}">
+    const soon = comingSoon(p);
+    return `<article class="card product-card garage-card${soon?' is-coming-soon':''}" style="--team:#${paint}">
+      ${soon?'<span class="coming-ribbon">Em breve</span>':''}
       ${sceneMarkup('garage', paint)}<button type="button" class="garage-spin" data-paddock-spin aria-label="Girar carro da equipe ${esc(title)}">${icon('refresh')} Girar carro</button>
-      <div class="garage-details"><div class="garage-meta"><span class="paddock-label">${garageTeams[p.id]?'Equipe':'Pacote'}</span>${p.available?'':'<span class="pill danger">Indisponível</span>'}</div>
+      <div class="garage-details"><div class="garage-meta"><span class="paddock-label">${garageTeams[p.id]?'Equipe':'Pacote'}</span>${soon?'<span class="pill soon">Em breve</span>':p.available?'':'<span class="pill danger">Indisponível</span>'}</div>
         <h2>${esc(title)}</h2>${title===p.name?'':`<p class="garage-package">Pacote ${esc(p.name)}</p>`}
         <div class="price mono">${discount?`<span class="old-price">${money(p.priceCents)} · ${pct(discount)} de desconto</span>`:''}${money(finalPrice)}</div>
         <dl class="product-facts"><div><dt>Taxa diária</dt><dd>${pct(p.dailyRateBps)}</dd></div><div><dt>Crédito diário</dt><dd>${money(Math.floor(p.priceCents * p.dailyRateBps / 10000))}</dd></div><div><dt>Teto · 200%</dt><dd>${money(p.priceCents * 2)}</dd></div><div><dt>Liberação</dt><dd>${consolidated() ? 'Diária' : 'A cada 5 dias'}</dd></div></dl>
-        ${button(`Revisar compra ${icon('arrow')}`, 'buy', `data-id="${esc(p.id)}" ${p.available ? '' : 'disabled'}`, 'primary wide')}
+        ${soon?button('Em breve', 'buy', 'disabled', 'primary wide'):button(`Revisar compra ${icon('arrow')}`, 'buy', `data-id="${esc(p.id)}" ${p.available ? '' : 'disabled'}`, 'primary wide')}
       </div></article>`;
   }).join('')}</div>`;
 }
@@ -373,7 +388,7 @@ function ticketCards(tickets = state.tickets || [], admin = false) {
   return tickets.map(t=>`<article class="ticket"><div class="ticket-head"><h3>${esc(t.subject)}</h3>${statusPill(t.status)}</div><p>${esc(t.message)}</p><small>Protocolo ${esc(String(t.id).slice(0,12))} · ${date(t.createdAt)}${admin?` · Conta ${esc(t.userName||t.userId||t.user_id||'—')}`:''}</small>${t.reply?`<div class="ticket-reply"><strong class="small">Resposta do suporte</strong><p>${esc(t.reply)}</p></div>`:''}${admin?`<div class="row-actions space-top">${button('Responder / atualizar','reply-ticket',`data-id="${esc(t.id)}"`,'small')}</div>`:''}</article>`).join('');
 }
 function supportPage() {
-  return `${heading('SUPORTE / ATENDIMENTO', 'Como podemos ajudar?', 'Abra e acompanhe seus tickets. Alterações de CPF passam pelo suporte.')}<div class="columns-two"><section class="card"><div class="card-header"><h2>Abrir ticket</h2>${icon('support')}</div><div class="card-body"><form class="form-stack" data-form="ticket">${field('Assunto','subject',{attrs:'minlength="3" maxlength="150" placeholder="Ex.: alteração de CPF"'})}<label class="field">Mensagem<textarea name="message" required minlength="5" maxlength="5000" placeholder="Descreva sua solicitação. Não inclua senhas ou códigos de acesso."></textarea></label>${formError}<button class="button primary wide">Abrir solicitação ${icon('arrow')}</button></form></div></section><section class="card"><div class="card-header"><h2>Meus tickets</h2><span class="pill">${(state.tickets||[]).length}</span></div>${ticketCards()}</section></div>`;
+  return `${heading('SUPORTE / ATENDIMENTO', 'Como podemos ajudar?', 'Abra e acompanhe seus tickets. Alterações de CPF passam pelo suporte.')}${communityCard()}<div class="columns-two"><section class="card"><div class="card-header"><h2>Abrir ticket</h2>${icon('support')}</div><div class="card-body"><form class="form-stack" data-form="ticket">${field('Assunto','subject',{attrs:'minlength="3" maxlength="150" placeholder="Ex.: alteração de CPF"'})}<label class="field">Mensagem<textarea name="message" required minlength="5" maxlength="5000" placeholder="Descreva sua solicitação. Não inclua senhas ou códigos de acesso."></textarea></label>${formError}<button class="button primary wide">Abrir solicitação ${icon('arrow')}</button></form></div></section><section class="card"><div class="card-header"><h2>Meus tickets</h2><span class="pill">${(state.tickets||[]).length}</span></div>${ticketCards()}</section></div>`;
 }
 function accountPage() {
   const u = state.user;
@@ -396,9 +411,9 @@ function adminUsers() {
 }
 function adminProducts() {
   if (consolidated()) {
-    return `<div class="info-box">Alterações valem para novas aquisições. Os ciclos já iniciados conservam suas condições registradas.</div><div class="admin-products">${state.products.map(p=>`<form class="card admin-product" data-form="admin-product" data-id="${esc(p.id)}">${field('Nome','name',{value:p.name,attrs:'maxlength="80"'})}${field('Preço integral (R$)','price',{type:'number',value:(p.priceCents/100).toFixed(2),attrs:'min="0.01" step="0.01"'})}${field('Taxa diária (%)','rate',{type:'number',value:p.dailyRateBps/100,attrs:'min="0.01" max="100" step="0.01"'})}<label class="inline-check"><input type="checkbox" name="available" ${p.available?'checked':''}>Disponível</label><button class="button small">Salvar</button>${formError}</form>`).join('')}</div>`;
+    return `<div class="info-box">Alterações valem para novas aquisições. Os ciclos já iniciados conservam suas condições registradas.</div><div class="admin-products">${state.products.map(p=>`<form class="card admin-product" data-form="admin-product" data-id="${esc(p.id)}">${field('Nome','name',{value:p.name,attrs:'maxlength="80"'})}${field('Preço integral (R$)','price',{type:'number',value:(p.priceCents/100).toFixed(2),attrs:'min="0.01" step="0.01"'})}${field('Taxa diária (%)','rate',{type:'number',value:p.dailyRateBps/100,attrs:'min="0.01" max="100" step="0.01"'})}<label class="inline-check" title="${comingSoon(p)?'Em breve: a compra deste pacote está bloqueada pelo servidor.':'Disponível para venda'}"><input type="checkbox" name="available" ${p.available?'checked':''}>Disponível</label><button class="button small">Salvar</button>${formError}</form>`).join('')}</div>`;
   }
-  return `<div class="info-box">Alterações valem para novas aquisições. Pacotes já comprados conservam o preço integral, a taxa e o teto registrados na ativação (regra provisória D07).</div><section class="card card-body" style="margin-bottom:20px"><h3>Desconto em vários produtos</h3><form data-form="admin-bulk-discount" class="form-stack"><div class="filters">${state.products.map(p=>`<label class="inline-check"><input type="checkbox" name="products" value="${esc(p.id)}" checked>${esc(p.name)}</label>`).join('')}</div><div class="clock-form">${field('Desconto (%)','discount',{type:'number',value:0,attrs:'min="0" max="100" step="0.01"'})}<button class="button">Revisar desconto nos selecionados</button></div>${formError}</form></section><div class="admin-products">${(state.products||[]).map(p=>`<form class="card admin-product" data-form="admin-product" data-id="${esc(p.id)}">${field('Nome','name',{value:p.name,attrs:'maxlength="80"'})}${field('Preço integral (R$)','price',{type:'number',value:(p.priceCents/100).toFixed(2),attrs:'min="0.01" step="0.01"'})}${field('Taxa diária (%)','rate',{type:'number',value:p.dailyRateBps/100,attrs:'min="0.01" max="100" step="0.01"'})}${field('Desconto (%)','discount',{type:'number',value:(p.discountBps||0)/100,attrs:'min="0" max="100" step="0.01"'})}<label class="inline-check"><input type="checkbox" name="available" ${p.available?'checked':''}>Disponível</label><button class="button small">Salvar</button>${formError}</form>`).join('')}</div>`;
+  return `<div class="info-box">Alterações valem para novas aquisições. Pacotes já comprados conservam o preço integral, a taxa e o teto registrados na ativação (regra provisória D07).</div><section class="card card-body" style="margin-bottom:20px"><h3>Desconto em vários produtos</h3><form data-form="admin-bulk-discount" class="form-stack"><div class="filters">${state.products.map(p=>`<label class="inline-check"><input type="checkbox" name="products" value="${esc(p.id)}" checked>${esc(p.name)}</label>`).join('')}</div><div class="clock-form">${field('Desconto (%)','discount',{type:'number',value:0,attrs:'min="0" max="100" step="0.01"'})}<button class="button">Revisar desconto nos selecionados</button></div>${formError}</form></section><div class="admin-products">${(state.products||[]).map(p=>`<form class="card admin-product" data-form="admin-product" data-id="${esc(p.id)}">${field('Nome','name',{value:p.name,attrs:'maxlength="80"'})}${field('Preço integral (R$)','price',{type:'number',value:(p.priceCents/100).toFixed(2),attrs:'min="0.01" step="0.01"'})}${field('Taxa diária (%)','rate',{type:'number',value:p.dailyRateBps/100,attrs:'min="0.01" max="100" step="0.01"'})}${field('Desconto (%)','discount',{type:'number',value:(p.discountBps||0)/100,attrs:'min="0" max="100" step="0.01"'})}<label class="inline-check" title="${comingSoon(p)?'Em breve: a compra deste pacote está bloqueada pelo servidor.':'Disponível para venda'}"><input type="checkbox" name="available" ${p.available?'checked':''}>Disponível</label><button class="button small">Salvar</button>${formError}</form>`).join('')}</div>`;
 }
 function userLabel(id) {const u=(state.admin?.users||[]).find(x=>x.id===id);return u?u.name:String(id||'—').slice(0,12);}
 function adminFinance() {
@@ -447,6 +462,7 @@ async function execute(action, payload = {}, success = 'Operação concluída no
 function buyDialog(id) {
   const p = state.products.find(x=>String(x.id)===String(id));
   if (!p || !p.available) return toast('Este produto não está disponível.',true);
+  if (comingSoon(p)) return toast('Este pacote será liberado em breve.',true);
   const price = Math.floor(p.priceCents*(10000-(p.discountBps||0))/10000);
   if (consolidated()) {
     showDialog('Revise sua compra', `<p>${esc(p.name)} · ${money(price)}</p><p>Seu saldo na Carteira Compra é ${money(state.wallets.purchase)}. O pacote começa a contabilizar rendimentos após 24 horas. Taxa diária configurada de ${pct(p.dailyRateBps)} e teto de ${money(p.priceCents * 2)}.</p><form data-form="purchase" data-id="${esc(id)}" class="form-stack"><input type="hidden" name="wallet" value="purchase">${formError}<button class="button primary wide" ${state.wallets.purchase < price ? 'disabled' : ''}>Confirmar compra</button></form>`);

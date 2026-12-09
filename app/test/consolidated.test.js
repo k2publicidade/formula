@@ -24,9 +24,10 @@ test('regras consolidadas: compra, dez niveis, ciclo e saque entre carteiras', a
   }
   const buyer = chain.at(-1);
   await assert.rejects(act(buyer,'deposit',{amountCents:999}));
+  await assert.rejects(act(buyer,'purchase',{productId:'f1w-academy',wallet:'purchase'}),/em breve/);
   for (const id of chain.slice(0,10).filter(id=>id!==chain[8])) {
-    await fund(id,1000);
-    await buy(id,'f1w-academy');
+    await fund(id,2000);
+    await buy(id,'f1w-safety-car');
   }
   await fund(buyer,8000);
   assert.equal((await engine.state(buyer)).packages.length,0);

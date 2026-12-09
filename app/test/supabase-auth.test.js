@@ -7,7 +7,7 @@ import {createSupabaseAuth} from '../lib/supabase-auth.js';
 import {createApp} from '../server.js';
 import {createPostgres} from '../lib/postgres.js';
 
-async function authFixture(t,{confirmation=false}={}){
+async function authFixture(t,{confirmation=false,signupError=null}={}){
  const f=await pgFixture(t),identities=new Map(),access=new Map(),refresh=new Map(),calls=[];
  const key=randomBytes(32);let time=Date.now();
  const tokens=user=>{const a='access-'+randomUUID(),r='refresh-'+randomUUID();access.set(a,user);refresh.set(r,user);return {access_token:a,refresh_token:r,expires_at:Math.floor(time/1000)+3600,user};};
@@ -15,6 +15,7 @@ async function authFixture(t,{confirmation=false}={}){
  const fake=async(url,init)=>{
    const u=new URL(url),body=init.body?JSON.parse(init.body):{},bearer=init.headers.Authorization?.slice(7);calls.push({path:u.pathname,method:init.method,body});
    if(u.pathname.endsWith('/signup')){
+     if(signupError)return respond({code:signupError.status,error_code:signupError.code,msg:'fixture'},signupError.status);
      const id=randomUUID(),user={id,email:body.email,email_confirmed_at:confirmation?null:new Date().toISOString(),user_metadata:body.data};
      identities.set(body.email,{user,password:body.password});
      await f.adminQuery('INSERT INTO auth.users(id,email,email_confirmed_at) VALUES($1,$2,$3)',[id,user.email,user.email_confirmed_at]);
@@ -80,6 +81,22 @@ test('Supabase confirmacao e reset por token hash nao usam senha nem saldo SQLit
  assert.equal((await f.request('/api/state',undefined,confirmed.cookie)).status,401);
  assert.equal((await f.request('/api/login',{identifier:signup.cpf,password:signup.password})).status,401);
  assert.equal((await f.request('/api/login',{identifier:signup.cpf,password:'New-password-fixture-2026'})).status,200);
+});
+test('Supabase cadastro desativado devolve mensagem acionavel',async t=>{
+ const f=await authFixture(t,{signupError:{status:422,code:'signup_disabled'}});
+ const response=await f.request('/api/register',signup);
+ assert.equal(response.status,401);
+ assert.match(response.data.error,/desativado/);
+});
+test('Supabase cadastro de CPF existente conclui o perfil pela senha',async t=>{
+ const f=await authFixture(t,{signupError:{status:422,code:'user_already_exists'}});
+ const id=randomUUID(),user={id,email:accountEmail,email_confirmed_at:new Date().toISOString(),user_metadata:{name:'Participante',phone:signup.phone,cpf:signup.cpf}};
+ f.identities.set(accountEmail,{user,password:signup.password});
+ await f.adminQuery('INSERT INTO auth.users(id,email,email_confirmed_at) VALUES($1,$2,$3)',[id,user.email,user.email_confirmed_at]);
+ const registration=await f.request('/api/register',signup);
+ assert.equal(registration.status,201,JSON.stringify(registration.data));
+ assert.equal(registration.data.user.cpf,signup.cpf);
+ assert.equal((await f.adminQuery('SELECT count(*) n FROM f1w.users')).rows[0].n,1);
 });
 test('Supabase recusa chave privilegiada, Auth inseguro e Pix real',async()=>{
  const options={url:'https://fixture.supabase.co',publishableKey:'sb_secret_forbidden',sessionKey:randomBytes(32)};

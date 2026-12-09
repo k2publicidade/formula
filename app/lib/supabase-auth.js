@@ -16,10 +16,32 @@ export function createSupabaseAuth({db,engine,url,publishableKey,sessionKey,fetc
  const key=Buffer.isBuffer(sessionKey)?sessionKey:Buffer.from(sessionKey||'','hex');if(key.length!==32)throw fail('Chave de sessao requer 32 bytes.');
  const encrypt=value=>{const iv=randomBytes(12),cipher=createCipheriv('aes-256-gcm',key,iv);const data=Buffer.concat([cipher.update(JSON.stringify(value),'utf8'),cipher.final()]);return Buffer.concat([iv,cipher.getAuthTag(),data]).toString('base64');};
  const decrypt=value=>{const b=Buffer.from(value,'base64'),cipher=createDecipheriv('aes-256-gcm',key,b.subarray(0,12));cipher.setAuthTag(b.subarray(12,28));return JSON.parse(Buffer.concat([cipher.update(b.subarray(28)),cipher.final()]).toString('utf8'));};
+ const authMessages={
+   signup_disabled:'O cadastro esta temporariamente desativado. Procure o suporte.',
+   email_provider_disabled:'O cadastro esta temporariamente desativado. Procure o suporte.',
+   user_already_exists:'Este CPF ja possui cadastro. Entre com CPF e senha.',
+   email_exists:'Este CPF ja possui cadastro. Entre com CPF e senha.',
+   email_not_confirmed:'Este CPF ja possui cadastro, mas a confirmacao de e-mail ficou pendente. Procure o suporte.',
+   weak_password:'Escolha uma senha mais forte para continuar.',
+   email_address_invalid:'Nao foi possivel validar o endereco interno da conta. Procure o suporte.',
+   invalid_credentials:'CPF ou senha invalidos.',
+   over_request_rate_limit:'Muitas tentativas em pouco tempo. Aguarde alguns minutos.',
+   over_email_send_rate_limit:'Muitas tentativas em pouco tempo. Aguarde alguns minutos.'
+ };
+ const authFailure=(status,code)=>{
+   const message=authMessages[code]||(status===429?'Limite de autenticacao atingido. Aguarde.':status>=500?'Supabase Auth indisponivel.':'Dados de autenticacao invalidos ou expirados.');
+   const mapped=status===429||code==='over_request_rate_limit'||code==='over_email_send_rate_limit'?429:status>=500?503:['user_already_exists','email_exists','email_not_confirmed'].includes(code)?409:401;
+   return Object.assign(fail(message,mapped),{code});
+ };
  async function request(path,{method='POST',body,access}={}){
    let response;
    try{response=await fetchImpl(new URL('/auth/v1/'+path,base),{method,redirect:'error',signal:AbortSignal.timeout(10000),headers:{apikey:publishableKey,'Content-Type':'application/json',...(access?{Authorization:'Bearer '+access}:{})},...(body?{body:JSON.stringify(body)}:{})});}catch{throw fail('Supabase Auth indisponivel. Tente novamente.',503);}
-   if(!response.ok)throw fail(response.status===429?'Limite de autenticacao atingido. Aguarde.':response.status>=500?'Supabase Auth indisponivel.':'Dados de autenticacao invalidos ou expirados.',response.status>=500?503:response.status===429?429:401);
+   if(!response.ok){
+     let details={};try{details=await response.json();}catch{}
+     const code=typeof details?.error_code==='string'?details.error_code:typeof details?.code==='string'?details.code:'';
+     console.error('[auth] '+path+' status='+response.status+(code?' code='+code:''));
+     throw authFailure(response.status,code);
+   }
    if(response.status===204)return {};
    try{return await response.json();}catch{throw fail('Resposta Auth invalida.',503);}
  }
@@ -43,7 +65,19 @@ export function createSupabaseAuth({db,engine,url,publishableKey,sessionKey,fetc
    if(!/^\d{11}$/.test(cpf)||phone.length<8||phone.length>30||name.length<2||name.length>100)throw fail('Informe CPF, telefone e senha validos.');
    const email=cpfAccountEmail(cpf);
    if(input.referralCode&&!await db.one('SELECT id FROM users WHERE referralCode=?',String(input.referralCode)))throw fail('Indicador inexistente.');
-   const tokens=await request('signup',{body:{email,password:input.password,data:{name,phone,cpf,...(input.referralCode?{referralCode:String(input.referralCode)}:{})}}});
+   let tokens;
+   try{
+     tokens=await request('signup',{body:{email,password:input.password,data:{name,phone,cpf,...(input.referralCode?{referralCode:String(input.referralCode)}:{})}}});
+   }catch(error){
+     if(!['user_already_exists','email_exists'].includes(error.code))throw error;
+     // A conta Auth pode existir de uma tentativa anterior que nao chegou a
+     // criar o perfil. A mesma senha prova a titularidade e conclui o cadastro.
+     try{return await issue(await request('token?grant_type=password',{body:{email,password:input.password}}));}
+     catch(loginError){
+       if(loginError.code==='email_not_confirmed')throw fail('Este CPF ja possui cadastro, mas a confirmacao de e-mail ficou pendente. Procure o suporte.',409);
+       throw fail('Este CPF ja possui cadastro. Entre com CPF e senha.',409);
+     }
+   }
    if(!tokens.access_token)return {user:null,requiresEmailConfirmation:true};
    return issue(tokens);
  }
