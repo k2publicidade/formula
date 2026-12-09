@@ -72,7 +72,7 @@ export function createSupabaseAuth({db,engine,url,publishableKey,sessionKey,fetc
      if(!['user_already_exists','email_exists'].includes(error.code))throw error;
      // A conta Auth pode existir de uma tentativa anterior que nao chegou a
      // criar o perfil. A mesma senha prova a titularidade e conclui o cadastro.
-     try{return await issue(await request('token?grant_type=password',{body:{email,password:input.password}}));}
+     try{tokens=await request('token?grant_type=password',{body:{email,password:input.password}});}
      catch(loginError){
        if(loginError.code==='email_not_confirmed')throw fail('Este CPF ja possui cadastro, mas a confirmacao de e-mail ficou pendente. Procure o suporte.',409);
        throw fail('Este CPF ja possui cadastro. Entre com CPF e senha.',409);
