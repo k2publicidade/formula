@@ -109,7 +109,10 @@ export function createPostgresEngine({db, now = () => new Date(), sandbox = true
         parentId = (await one('SELECT id FROM users WHERE referralCode=?', text(data.referralCode, 1, 50)))?.id;
         if (!parentId) error('Indicador inexistente.', 409);
       }
-      await run('INSERT INTO users(id,name,email,phone,referralCode,parentId,createdAt,cpf) VALUES (?,?,?,?,?,?,?,?)', authUser.id, name, email, phone, randomUUID().replaceAll('-', '').slice(0, 12), parentId, iso(await clock()), cpf);
+      await run('INSERT INTO users(id,name,email,phone,referralCode,parentId,createdAt) VALUES (?,?,?,?,?,?,?)', authUser.id, name, email, phone, randomUUID().replaceAll('-', '').slice(0, 12), parentId, iso(await clock()));
+      // O CPF entra por UPDATE: o papel f1w_app tem UPDATE(cpf) desde a 004, e o
+      // grant de INSERT com cpf so existe onde a 011 foi aplicada.
+      if (cpf) await run('UPDATE users SET cpf=? WHERE id=?', cpf, authUser.id);
       await audit(authUser.id, 'auth_profile_created', {
         parentId
       });
