@@ -26,7 +26,7 @@ export function createSupabaseAuth({db,engine,url,publishableKey,sessionKey,fetc
    email_address_invalid:'Nao foi possivel validar o endereco interno da conta. Procure o suporte.',
    invalid_credentials:'CPF ou senha invalidos.',
    over_request_rate_limit:'Muitas tentativas em pouco tempo. Aguarde alguns minutos.',
-   over_email_send_rate_limit:'Muitas tentativas em pouco tempo. Aguarde alguns minutos.'
+   over_email_send_rate_limit:'O envio de e-mails de confirmacao atingiu o limite do servico. Tente novamente mais tarde ou procure o suporte.'
  };
  const authFailure=(status,code)=>{
    const message=authMessages[code]||(status===429?'Limite de autenticacao atingido. Aguarde.':status>=500?'Supabase Auth indisponivel.':'Dados de autenticacao invalidos ou expirados.');

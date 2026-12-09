@@ -93,6 +93,20 @@ interno `<cpf>@f1world.online`, que não recebe mensagem. O sufixo do e-mail int
 **não deve** ser trocado para o domínio novo: ele identifica contas já criadas no
 Supabase Auth e a troca bloquearia o login dos usuários existentes.
 
+### Confirmação de e-mail precisa ficar desligada
+
+Em Authentication → Sign In / Providers → Email, a opção **Confirm email** deve estar
+**desligada**. Com ela ligada (o padrão do Supabase):
+
+- o cadastro dispara um e-mail de confirmação para `<cpf>@f1world.online`, endereço que
+  não existe e nunca será entregue — o usuário fica sem sessão e não consegue entrar;
+- o SMTP interno do Supabase aceita poucos e-mails por hora, então depois de poucos
+  cadastros toda a plataforma passa a receber `over_email_send_rate_limit` (HTTP 429) e
+  o botão "Criar minha conta" para de funcionar para todos.
+
+Com a confirmação desligada o `signup` devolve sessão na hora, o perfil é provisionado
+e nenhum e-mail é enviado. O `EMAIL` interno continua servindo só como identificador.
+
 ## Publicar
 
 ```bash
