@@ -1,81 +1,97 @@
-# Deploy na Vercel — domínio f1word.online
+# Deploy na Vercel — domínio f-word.top
 
-Estado em 04/12/2026. Deploy de produção publicado e no ar em `https://f1word.online`
-(`/api/health` responde `backend: supabase`, `sandbox: true`). O DNS já aponta para a
-Vercel e não usa mais o parking da Hostinger. O roteiro abaixo fica como registro da
-configuração; a única parte ainda não aplicada é a virada para Pix real.
+Estado em 09/12/2026. Produção no ar em `https://f-word.top` (`/api/health` responde
+`backend: supabase`, `sandbox: true`, `pixConfigured: true`). `www.f-word.top`
+redireciona com 308 para o apex. A origem saiu de `f1word.online` (o DNS antigo foi
+removido e não resolve mais) para `f-word.top`.
 
-## O que já está feito
+## O que está configurado
 
 | Item | Valor |
 | --- | --- |
 | Projeto Vercel | `f1world` (escopo `k2publicidade2-9832s-projects`) |
-| Domínio principal | `f1word.online` |
-| `www.f1word.online` | anexado ao projeto, redireciona 308 para o apex |
-| `PUBLIC_BASE_URL` (Production) | `https://f1word.online` |
-| Pasta vinculada | `app/` (criou `.vercel/`, `.env.local` e `.gitignore`) |
+| Domínio principal | `f-word.top` |
+| `www.f-word.top` | anexado ao projeto, redireciona 308 para o apex |
+| `PUBLIC_BASE_URL` (Production) | `https://f-word.top` |
+| Repositório | `k2publicidade/formula` (push em `main` publica) |
+| Pasta vinculada | `app/` |
 
-O domínio está registrado na Hostinger e usa os nameservers de parking
-`lunar.dns-parking.com` / `solar.dns-parking.com`, com `A @ -> 2.57.91.91`
-(página de estacionamento).
+Conferido com `npx vercel domains verify`:
 
-## DNS a aplicar no hPanel da Hostinger (concluído)
+| Domínio | Status | Registro atual |
+| --- | --- | --- |
+| `f-word.top` | `configured-correctly`, verificado para `f1world` | `A` → `216.198.79.1` |
+| `www.f-word.top` | `configured-correctly`, verificado para `f1world` | `CNAME` → `1535962db42aca60.vercel-dns-017.com` |
 
-Domínios → `f1word.online` → DNS / Nameservers (mantidos os nameservers da Hostinger;
-não trocar para `ns1/ns2.vercel-dns.com` — o e-mail/SMTP futuro continua no painel).
-Os registros abaixo já estão aplicados; o domínio responde pela Vercel.
+Os nameservers continuam os do registrador (`ns1/ns2.sdparking.com.br`): o DNS é
+externo e apenas aponta para a Vercel, como era em `f1word.online`. Não é preciso
+trocar para `ns1/ns2.vercel-dns.com`.
 
-1. Apagar o registro `A` de `@` com valor `2.57.91.91`.
-2. Criar `A` — nome `@` — valor `216.198.79.1`.
-3. Criar `A` — nome `@` — valor `64.29.17.1`.
-4. Criar `CNAME` — nome `www` — valor `cname.vercel-dns.com`.
+## Por que trocar o domínio exige redeploy
 
-Conferir depois:
+`PUBLIC_BASE_URL` é lida no boot do runtime e usada em três pontos:
+
+1. **Lista de hosts aceitos** (`app/server.js`): requisição com `Host` diferente de
+   `PUBLIC_BASE_URL` e fora de `*.vercel.app` recebe `403 Host nao permitido.` Foi
+   exatamente esse 403 que apareceu em `f-word.top` antes do ajuste.
+2. **URL de callback do Pix**: `dispatchCharge` e `dispatchPayout` montam
+   `${PUBLIC_BASE_URL}/api/webhooks/pix/{payment|withdraw}/<id>/<token>` a cada
+   cobrança/saque. Não existe URL de webhook fixa no banco nem no painel da 2PP:
+   trocar a variável troca o destino dos próximos callbacks automaticamente. O banco
+   guarda apenas o hash do token de callback (`callback_token_hash`), nunca a URL.
+3. **Link de recuperação** no modo SQLite local.
+4. **Prévia do link compartilhado** (`app/public/index.html`): `og:url`, `og:image` e
+   `twitter:image` são URLs absolutas com o domínio, e a imagem de capa é
+   `app/public/og.jpg` (1200×630, gerada a partir de `grid-night.webp`). Se o domínio
+   mudar de novo, esses três valores precisam acompanhar.
+
+Ao trocar o domínio: altere a variável e **republique**; só anexar o domínio na Vercel
+não basta.
 
 ```bash
-npx vercel domains verify f1word.online
-npx vercel domains verify www.f1word.online
+cd app
+npx vercel env add PUBLIC_BASE_URL production --value "https://f-word.top" --force -y
+npx vercel redeploy <deploy-de-producao> -e production
 ```
 
-Enquanto não houver deploy de produção, o domínio responde 404 da Vercel mesmo com o
-DNS correto.
+## Variáveis de ambiente (Production)
 
-## Variáveis de ambiente para o runtime Supabase
-
-`PUBLIC_BASE_URL` já está definida. Faltam, no ambiente Production (Project → Settings →
-Environment Variables), com `vercel env add <NOME> --environment production`:
-
-| Variável | Observação |
+| Variável | Estado |
 | --- | --- |
-| `F1W_BACKEND` | `supabase` (sem isso o runtime cai em SQLite) |
-| `SUPABASE_URL` | https da instância de produção |
-| `SUPABASE_PUBLISHABLE_KEY` | chave publicável do projeto |
+| `PUBLIC_BASE_URL` | `https://f-word.top` |
+| `F1W_BACKEND` | `supabase` |
+| `SUPABASE_URL`, `SUPABASE_PUBLISHABLE_KEY` | configuradas |
 | `F1W_SESSION_KEY` | 64 caracteres hexadecimais |
-| `F1W_DATABASE_URL` | connection string do papel `f1w_app` pelo pooler (session, porta 5432) |
-| `F1W_DATABASE_CA` | cadeia CA do Supabase em PEM (`\n` escapado); alternativa hospedada ao `_CA_FILE` |
-| `F1W_DATABASE_CA_FILE` | opcional; apenas em servidor local, não existe na Vercel |
-| `CRON_SECRET` | protege `/api/cron` (o agendamento precisa ser externo: o `vercel.json` não declara `crons`) |
-| `LIVE_PIX_ENABLED` | `false`/ausente até liberar o Pix real |
-| `TWOPP_BASE_URL` | origem HTTPS da API da conta (`https://2pp.online`) |
-| `TWOPP_API_KEY` / `TWOPP_API_SECRET` | credenciais da 2PP (gravadas como Secret) |
-| `TWOPP_WEBHOOK_SECRET` | segredo `whsec_…` usado no HMAC do webhook |
-| `F1W_AUTOMATIC_PAYOUTS` | `true` habilita o envio automático de saques em modo real |
-| `F1W_PAYOUT_FEE_BPS` / `F1W_PAYOUT_FEE_FIXED_CENTS` | estimativa da tarifa da 2PP no saque (0 = sem ampliação) |
+| `F1W_DATABASE_URL` | papel `f1w_app` pelo pooler (session, porta 5432) |
+| `F1W_DATABASE_CA` | cadeia CA do Supabase em PEM |
+| `CRON_SECRET` | protege `/api/cron` (agendamento continua externo: `vercel.json` não declara `crons`) |
+| `LIVE_PIX_ENABLED` | `true` |
+| `F1W_PIX_IN_SANDBOX` | `true` (cobrança real, saldo simulado; saque real bloqueado) |
+| `TWOPP_BASE_URL`, `TWOPP_API_KEY`, `TWOPP_API_SECRET`, `TWOPP_WEBHOOK_SECRET` | configuradas |
+| `F1W_AUTOMATIC_PAYOUTS` | `true` (só tem efeito com banco marcado `supabase_live`) |
+| `F1W_PAYOUT_FEE_BPS`, `F1W_PAYOUT_FEE_FIXED_CENTS` | estimativa da tarifa da 2PP no saque |
 
-Com `LIVE_PIX_ENABLED=true` o runtime também exige `TWOPP_BASE_URL`, `TWOPP_API_KEY`,
-`TWOPP_API_SECRET`, `TWOPP_WEBHOOK_SECRET` — e o banco precisa estar marcado como
-`supabase_live`, senão a aplicação recusa iniciar. O modo real exige ainda
-`F1W_DATABASE_CA` presente (verificação TLS do banco) e aceita `F1W_AUTOMATIC_PAYOUTS=true`
-para enviar saques automaticamente.
+Com `LIVE_PIX_ENABLED=true` o runtime exige `TWOPP_BASE_URL`, `TWOPP_API_KEY`,
+`TWOPP_API_SECRET`, `TWOPP_WEBHOOK_SECRET`, `PUBLIC_BASE_URL` e `F1W_DATABASE_CA`; sem
+eles a aplicação recusa iniciar. `F1W_PIX_IN_SANDBOX=true` mantém `sandbox: true` e
+`payoutsEnabled: false`.
 
 ## Supabase Auth
 
-No painel do Supabase (Authentication → URL Configuration):
+No painel do projeto `fbcjtwkeliqisppmusof` (Authentication → URL Configuration):
 
-- Site URL: `https://f1word.online`
-- Redirect URLs: `https://f1word.online` e `https://f1word.online/*`
+- Site URL: `https://f-word.top`
+- Redirect URLs: `https://f-word.top` e `https://f-word.top/*`
 
-Sem isso, confirmação de e-mail e recuperação de senha voltam para uma URL errada.
+Pendente: a conta Supabase proprietária desse projeto não é a do token disponível
+nesta máquina (`altreonaltreon@gmail.com`, que só enxerga os projetos do ALTREON), e a
+API responde `403` para o projeto. O ajuste precisa ser feito com login no painel.
+
+O app não depende disso para funcionar: nenhum fluxo usa `redirectTo` — cadastro,
+confirmação e recuperação usam `token_hash` server-side, e as contas têm e-mail
+interno `<cpf>@f1world.online`, que não recebe mensagem. O sufixo do e-mail interno
+**não deve** ser trocado para o domínio novo: ele identifica contas já criadas no
+Supabase Auth e a troca bloquearia o login dos usuários existentes.
 
 ## Publicar
 
@@ -84,6 +100,5 @@ cd app
 npx vercel --prod
 ```
 
-Antes de publicar, os bloqueios de `AUDITORIA_LANCAMENTO_2026-12-03.md` continuam
-valendo: migração 008 quebrada, conciliação de saque tarifado, SMTP e administrador
-inicial. Publicar com `LIVE_PIX_ENABLED` ausente mantém tudo em modo simulado.
+Antes de ligar saque real, os bloqueios de `AUDITORIA_LANCAMENTO_2026-12-03.md`
+continuam valendo: conciliação de saque tarifado, SMTP e administrador inicial.

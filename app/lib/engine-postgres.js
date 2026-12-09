@@ -266,8 +266,7 @@ export function createPostgresEngine({db, now = () => new Date(), sandbox = true
               const id = randomUUID();
               await run('INSERT INTO charges(id,userId,purpose,amountCents,status,productSnapshot,createdAt,expiresAt,confirmedAt,productId) VALUES (?,?,?,?,?,?,?,?,?,?)', id, userId, 'purchase', snapshot.paidCents, 'pending', JSON.stringify(snapshot), iso(at), iso(Number(at) + 3600000), null, snapshot.id);
               result = {
-                ...await one('SELECT * FROM charges WHERE id=?', id),
-                simulationCode: 'SIMULACAO-SEM-VALOR-' + id
+                ...await one('SELECT * FROM charges WHERE id=?', id)
               };
             } else {
               const key = 'purchase:' + randomUUID();
@@ -282,14 +281,13 @@ export function createPostgresEngine({db, now = () => new Date(), sandbox = true
             const id = randomUUID();
             await run('INSERT INTO charges(id,userId,purpose,amountCents,status,productSnapshot,createdAt,expiresAt,confirmedAt,productId) VALUES (?,?,?,?,?,?,?,?,?,?)', id, userId, 'deposit', amount, 'pending', null, iso(at), iso(Number(at) + 3600000), null, null);
             result = {
-              ...await one('SELECT * FROM charges WHERE id=?', id),
-              simulationCode: 'SIMULACAO-SEM-VALOR-' + id
+              ...await one('SELECT * FROM charges WHERE id=?', id)
             };
             break;
           }
         case 'sandbox_confirm':
           {
-            if (!sandbox) error('Confirmação simulada indisponível.', 403);
+            if (!sandbox) error('Confirmação manual indisponível.', 403);
             const charge = await one('SELECT * FROM charges WHERE id=?', String(payload.chargeId));
             if (!charge || charge.userId !== userId && actor.role !== 'admin') error('Cobrança não encontrada.', 404);
             if (charge.status === 'confirmed') {
@@ -299,8 +297,8 @@ export function createPostgresEngine({db, now = () => new Date(), sandbox = true
             if (consolidated && (charge.purpose !== 'deposit' || charge.amountCents < 1000)) error('Cobrança antiga indisponível para confirmação.');
             if (charge.status !== 'pending' || charge.expiresAt <= iso(at)) error('Cobrança expirada ou encerrada.');
             await run("UPDATE charges SET status='confirmed',confirmedAt=? WHERE id=?", iso(at), charge.id);
-            if (charge.purpose === 'deposit') await entry(charge.userId, 'deposit', 'purchase', charge.amountCents, 'charge:' + charge.id, 'Depósito Pix simulado', at); else {
-              await entry(charge.userId, 'purchase_pix', 'external_pix', -charge.amountCents, 'charge:' + charge.id, 'Compra direta com Pix simulado', at, 'package_revenue');
+            if (charge.purpose === 'deposit') await entry(charge.userId, 'deposit', 'purchase', charge.amountCents, 'charge:' + charge.id, 'Depósito via Pix', at); else {
+              await entry(charge.userId, 'purchase_pix', 'external_pix', -charge.amountCents, 'charge:' + charge.id, 'Compra direta com Pix', at, 'package_revenue');
               await activate(charge.userId, JSON.parse(charge.productSnapshot), 'pix', at, 'charge:' + charge.id, charge.id);
             }
             result = await one('SELECT * FROM charges WHERE id=?', charge.id);
@@ -398,7 +396,7 @@ export function createPostgresEngine({db, now = () => new Date(), sandbox = true
           }
         case 'admin_withdrawal':
           {
-            if (!sandbox) error('Liquidação manual disponível somente na simulação.', 403);
+            if (!sandbox) error('Liquidação manual indisponível neste ambiente.', 403);
             const w = await one('SELECT * FROM withdrawals WHERE id=?', String(payload.withdrawalId));
             if (!w) error('Saque não encontrado.', 404);
             if (!(consolidated ? ['approved','paid','rejected'] : ['paid','rejected']).includes(payload.status)) error('Status inválido.');
@@ -414,7 +412,7 @@ export function createPostgresEngine({db, now = () => new Date(), sandbox = true
               await audit(userId, 'withdrawal_status_changed', {withdrawalId: w.id, subject_user_id: w.userId, before: w.status, after: result.status}, at);
               break;
             }
-            await debit(w.userId, 'reserved', w.grossCents, 'settle:' + w.id, 'withdraw_' + payload.status, payload.status === 'paid' ? 'Saque pago em simulação' : 'Saque rejeitado', at);
+            await debit(w.userId, 'reserved', w.grossCents, 'settle:' + w.id, 'withdraw_' + payload.status, payload.status === 'paid' ? 'Saque pago' : 'Saque rejeitado', at);
             if (payload.status === 'rejected') await entry(w.userId, 'withdraw_rejected', w.wallet, w.grossCents, 'refund:' + w.id, 'Devolução de saque rejeitado', at, 'reserved'); else await audit(userId, 'sandbox_payout', {
               withdrawalId: w.id,
               netCents: w.netCents,
@@ -463,7 +461,7 @@ export function createPostgresEngine({db, now = () => new Date(), sandbox = true
           }
         case 'admin_adjust':
           {
-            if (!sandbox) error('Ajuste disponível apenas na simulação.', 403);
+            if (!sandbox) error('Ajuste indisponível neste ambiente.', 403);
             const target = await requireUser(String(payload.targetUserId));
             if (!['purchase', 'dividends', 'team'].includes(payload.wallet)) error('Carteira inválida.');
             const amount = integer(payload.amountCents, -100000000, 100000000), reason = text(payload.reason, 3, 500);
@@ -476,7 +474,7 @@ export function createPostgresEngine({db, now = () => new Date(), sandbox = true
           }
         case 'admin_tick':
           {
-            if (!sandbox) error('Avanço do relógio disponível apenas na simulação.', 403);
+            if (!sandbox) error('Avanço do relógio indisponível neste ambiente.', 403);
             const hours = integer(payload.advanceHours, 1, 8760);
             const offset = Number((await one("SELECT value FROM settings WHERE key='offset'"))?.value || 0) + hours * 3600000;
             await run("INSERT INTO settings(key,value) VALUES ('offset',?::jsonb) ON CONFLICT(key) DO UPDATE SET value=excluded.value", String(offset));
@@ -670,7 +668,6 @@ export function createPostgresEngine({db, now = () => new Date(), sandbox = true
     const consolidated = await consolidatedRules();
     const chargeView = c => ({
       ...safeRecord(c),
-      simulationCode: 'SIMULACAO-SEM-VALOR-' + c.id,
       status: c.status === 'pending' && c.expiresAt <= iso(at) ? 'expired' : c.status
     });
     const packageView = async p => {
@@ -727,7 +724,7 @@ export function createPostgresEngine({db, now = () => new Date(), sandbox = true
       notifications: consolidated ? await all(`
         SELECT id,kind,description,createdAt FROM ledger WHERE userId=? AND (wallet<>'reserved' OR kind='withdraw_paid') AND kind IN ('deposit','purchase','dividend','unilevel','withdraw_reserve','withdraw_paid','withdraw_rejected')
         UNION ALL SELECT id,'registration','Novo cadastro por sua indicação',createdAt FROM users WHERE parentId=?
-        UNION ALL SELECT id,'withdraw_approved','Saque aprovado para simulação',createdAt FROM audit
+        UNION ALL SELECT id,'withdraw_approved','Saque aprovado',createdAt FROM audit
           WHERE action='withdrawal_status_changed' AND payload->>'after'='approved' AND payload->>'subject_user_id'=?
         ORDER BY createdAt DESC,id DESC LIMIT 100`, userId, userId, userId) : [],
       provisionalRules: true

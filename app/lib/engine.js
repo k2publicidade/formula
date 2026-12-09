@@ -259,7 +259,7 @@ export function createEngine({ filename = ':memory:', now = () => new Date(), sa
           if(wallet==='pix') {
             const id=randomUUID();
             run('INSERT INTO charges(id,userId,purpose,amountCents,status,productSnapshot,createdAt,expiresAt,confirmedAt) VALUES (?,?,?,?,?,?,?,?,?)',id,userId,'purchase',snapshot.paidCents,'pending',JSON.stringify(snapshot),iso(at),iso(Number(at)+3600000),null);
-            result={...one('SELECT * FROM charges WHERE id=?',id),simulationCode:'SIMULACAO-SEM-VALOR-'+id};
+            result={...one('SELECT * FROM charges WHERE id=?',id)};
           } else {
             const key='purchase:'+randomUUID();
             debit(userId,wallet,snapshot.paidCents,key,'purchase','Compra de '+product.name,at);
@@ -271,18 +271,18 @@ export function createEngine({ filename = ':memory:', now = () => new Date(), sa
           const amount=integer(payload.amountCents,100,100000000);
           const id=randomUUID();
           run('INSERT INTO charges(id,userId,purpose,amountCents,status,productSnapshot,createdAt,expiresAt,confirmedAt) VALUES (?,?,?,?,?,?,?,?,?)',id,userId,'deposit',amount,'pending',null,iso(at),iso(Number(at)+3600000),null);
-          result={...one('SELECT * FROM charges WHERE id=?',id),simulationCode:'SIMULACAO-SEM-VALOR-'+id}; break;
+          result={...one('SELECT * FROM charges WHERE id=?',id)}; break;
         }
         case 'sandbox_confirm': {
-          if(!sandbox) error('Confirmação simulada indisponível.',403);
+          if(!sandbox) error('Confirmação manual indisponível.',403);
           const charge=one('SELECT * FROM charges WHERE id=?',String(payload.chargeId));
           if(!charge || (charge.userId!==userId && actor.role!=='admin')) error('Cobrança não encontrada.',404);
           if(charge.status==='confirmed') {result=charge;break;}
           if(charge.status!=='pending' || charge.expiresAt<=iso(at)) error('Cobrança expirada ou encerrada.');
           run("UPDATE charges SET status='confirmed',confirmedAt=? WHERE id=?",iso(at),charge.id);
-          if(charge.purpose==='deposit') entry(charge.userId,'deposit','purchase',charge.amountCents,'charge:'+charge.id,'Depósito Pix simulado',at);
+          if(charge.purpose==='deposit') entry(charge.userId,'deposit','purchase',charge.amountCents,'charge:'+charge.id,'Depósito via Pix',at);
           else {
-            entry(charge.userId,'purchase_pix','external_pix',-charge.amountCents,'charge:'+charge.id,'Compra direta com Pix simulado',at,'package_revenue');
+            entry(charge.userId,'purchase_pix','external_pix',-charge.amountCents,'charge:'+charge.id,'Compra direta com Pix',at,'package_revenue');
             activate(charge.userId,JSON.parse(charge.productSnapshot),'pix',at,'charge:'+charge.id);
           }
           result=one('SELECT * FROM charges WHERE id=?',charge.id); break;
@@ -338,7 +338,7 @@ export function createEngine({ filename = ':memory:', now = () => new Date(), sa
           result=one('SELECT * FROM codes WHERE code=?',code);break;
         }
         case 'admin_withdrawal': {
-          if(!sandbox) error('Liquidação manual disponível somente na simulação.',403);
+          if(!sandbox) error('Liquidação manual indisponível neste ambiente.',403);
           const w=one('SELECT * FROM withdrawals WHERE id=?',String(payload.withdrawalId));if(!w) error('Saque não encontrado.',404);
           if(!['paid','rejected'].includes(payload.status)) error('Status inválido.');
           if(w.status===payload.status) {result=w;break;}
@@ -367,7 +367,7 @@ export function createEngine({ filename = ':memory:', now = () => new Date(), sa
           const target=requireUser(String(payload.targetUserId));result={ok:true,targetUserId:target.id};break;
         }
         case 'admin_adjust': {
-          if(!sandbox) error('Ajuste disponível apenas na simulação.',403);
+          if(!sandbox) error('Ajuste indisponível neste ambiente.',403);
           const target=requireUser(String(payload.targetUserId));
           if(!['purchase','dividends','team'].includes(payload.wallet)) error('Carteira inválida.');
           const amount=integer(payload.amountCents,-100000000,100000000),reason=text(payload.reason,3,500);
@@ -375,7 +375,7 @@ export function createEngine({ filename = ':memory:', now = () => new Date(), sa
           entry(target.id,'admin_adjust',payload.wallet,amount,'adjust:'+randomUUID(),reason,at);result={ok:true};break;
         }
         case 'admin_tick': {
-          if(!sandbox) error('Avanço do relógio disponível apenas na simulação.',403);
+          if(!sandbox) error('Avanço do relógio indisponível neste ambiente.',403);
           const hours=integer(payload.advanceHours,1,8760);
           const offset=Number(one("SELECT value FROM settings WHERE key='offset'")?.value || 0)+hours*3600000;
           run("INSERT INTO settings VALUES ('offset',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",String(offset));
@@ -511,7 +511,7 @@ export function createEngine({ filename = ':memory:', now = () => new Date(), sa
 
   function state(userId) {
     const user=requireUser(userId), at=clock();
-    const chargeView = c => ({...safeRecord(c),simulationCode:'SIMULACAO-SEM-VALOR-'+c.id,status:c.status==='pending'&&c.expiresAt<=iso(at)?'expired':c.status});
+    const chargeView = c => ({...safeRecord(c),status:c.status==='pending'&&c.expiresAt<=iso(at)?'expired':c.status});
     const packageView = p => {const pending=Number(one('SELECT COALESCE(SUM(amountCents),0) AS n FROM accruals WHERE packageId=? AND released=0',p.id).n);return {...p,releasePending:pending>0,pendingReleaseCents:pending};};
     const members=all(`WITH RECURSIVE tree(id,depth) AS (SELECT id,1 FROM users WHERE parentId=? UNION ALL SELECT u.id,t.depth+1 FROM users u JOIN tree t ON u.parentId=t.id) SELECT u.id,u.name,u.phone,u.parentId,t.depth,EXISTS(SELECT 1 FROM packages p WHERE p.userId=u.id AND p.status='active') AS active FROM tree t JOIN users u ON u.id=t.id ORDER BY t.depth,u.createdAt`,userId).map(m=>({...m,active:Boolean(m.active)}));
     const dateKey = d => new Intl.DateTimeFormat('en-CA',{timeZone:'America/Sao_Paulo',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date(d));

@@ -1,8 +1,14 @@
 # Guia de ativação do Pix real e entrada em produção
 
-Data: 04/12/2026
+Data: 04/12/2026 · atualizado em 09/12/2026 (domínio `f-word.top`)
 Escopo: o que **você** precisa fazer manualmente para o sistema receber e pagar Pix de
-verdade em `https://f1word.online`, na ordem correta, sem quebrar o que já funciona.
+verdade em `https://f-word.top`, na ordem correta, sem quebrar o que já funciona.
+
+> Troca de domínio (09/12/2026): a origem passou de `f1word.online` para `f-word.top`;
+> `PUBLIC_BASE_URL` de produção já foi atualizada e a produção foi republicada. As
+> referências de domínio neste guia já estão no domínio novo. A URL de callback do Pix
+> é montada a partir de `PUBLIC_BASE_URL` a cada cobrança/saque, então não há webhook
+> para reconfigurar na 2PP.
 
 Este guia separa três coisas que costumam ser confundidas:
 
@@ -18,11 +24,11 @@ Este guia separa três coisas que costumam ser confundidas:
 
 | Item | Evidência (04/12/2026) |
 | --- | --- |
-| Site no ar | `https://f1word.online` responde HTTP 200 com o app |
-| Backend | `GET /api/health` → `{"ok":true,"backend":"supabase","sandbox":true,"pixConfigured":false,"payoutsEnabled":false}` |
-| DNS/Vercel | domínio apex servindo direto pela Vercel, sem parking |
-| Deploy | projeto `f1world`, último deploy de produção `Ready` há 21h, disparado por push em `main` |
-| Variáveis na Vercel (Production) | `F1W_BACKEND`, `SUPABASE_URL`, `SUPABASE_PUBLISHABLE_KEY`, `F1W_SESSION_KEY`, `F1W_DATABASE_URL`, `F1W_DATABASE_CA`, `CRON_SECRET`, `PUBLIC_BASE_URL`, `TWOPP_BASE_URL`, `TWOPP_API_KEY`, `TWOPP_API_SECRET`, `TWOPP_WEBHOOK_SECRET`, `F1W_AUTOMATIC_PAYOUTS`, `F1W_PAYOUT_FEE_BPS`, `F1W_PAYOUT_FEE_FIXED_CENTS` (falta só `LIVE_PIX_ENABLED`) |
+| Site no ar | `https://f-word.top` responde HTTP 200 com o app (verificado em 09/12/2026) |
+| Backend | `GET /api/health` → `{"ok":true,"backend":"supabase","sandbox":true,"pixConfigured":true,"payoutsEnabled":false}` (09/12/2026) |
+| DNS/Vercel | `f-word.top` e `www.f-word.top` verificados (`configured-correctly`) no projeto `f1world`; apex por `A` e `www` por `CNAME` |
+| Deploy | projeto `f1world`, republicado em 09/12/2026 com `PUBLIC_BASE_URL=https://f-word.top` |
+| Variáveis na Vercel (Production) | `F1W_BACKEND`, `SUPABASE_URL`, `SUPABASE_PUBLISHABLE_KEY`, `F1W_SESSION_KEY`, `F1W_DATABASE_URL`, `F1W_DATABASE_CA`, `CRON_SECRET`, `PUBLIC_BASE_URL`, `LIVE_PIX_ENABLED`, `F1W_PIX_IN_SANDBOX`, `TWOPP_BASE_URL`, `TWOPP_API_KEY`, `TWOPP_API_SECRET`, `TWOPP_WEBHOOK_SECRET`, `F1W_AUTOMATIC_PAYOUTS`, `F1W_PAYOUT_FEE_BPS`, `F1W_PAYOUT_FEE_FIXED_CENTS` |
 | Banco | projeto Supabase `fbcjtwkeliqisppmusof` ativo (endpoint Auth respondendo) |
 | Migrações no repositório | 001, 002, 004, 006 homologadas; 008 corrigida (tarifa do provedor); 009 = marcador de produção |
 | Modo do banco | ainda `sandbox: true` (homologação consolidada) |
@@ -192,15 +198,15 @@ restauração pontual). Para operar dinheiro de terceiros, use o plano **Pro**. 
 dump manual antes de rodar 008/009.
 
 **5.4. Auth → URL Configuration** (`Authentication → URL Configuration`):
-- Site URL: `https://f1word.online`
-- Redirect URLs: `https://f1word.online` e `https://f1word.online/*`
+- Site URL: `https://f-word.top`
+- Redirect URLs: `https://f-word.top` e `https://f-word.top/*`
 - Confirmar e-mail **habilitado** (o app cria o perfil só depois da confirmação)
 - Senha mínima 10 caracteres
 
 **5.5. SMTP próprio** (`Authentication → Emails → SMTP Settings`). O serviço de e-mail
 padrão do Supabase é só para teste (limite baixíssimo e, no free, não deixa editar os
 templates). Contrate Resend / SendGrid / Amazon SES / Postmark com domínio verificado
-(SPF, DKIM e DMARC em `f1word.online`) e configure host, porta, usuário e senha. Depois,
+(SPF, DKIM e DMARC em `f-word.top`) e configure host, porta, usuário e senha. Depois,
 ajuste os **dois templates** para os links que o app entende:
 
 ```
@@ -242,7 +248,7 @@ cheio, pegue a tarifa real na 2PP e regrave:
 pago) chamando a cada 5 minutos:
 
 ```
-POST https://f1word.online/api/cron
+POST https://f-word.top/api/cron
 Authorization: Bearer <valor do CRON_SECRET>
 ```
 
@@ -256,7 +262,7 @@ Pré-requisitos: código da seção 2 publicado **com `LIVE_PIX_ENABLED` ainda a
 variáveis da seção 6 já gravadas, backup feito, ninguém usando o sistema.
 
 1. **Publicar o código corrigido** (push em `main` ou `npx vercel --prod`). Confirme que
-   `https://f1word.online/api/health` continua `"sandbox": true`.
+   `https://f-word.top/api/health` continua `"sandbox": true`.
 2. **Rodar `supabase/008_pix_live.sql`** no SQL Editor (inteiro, uma transação). Depois
    `select version from f1w.schema_migrations;` deve mostrar `8`.
 3. **Rodar `supabase/010_payout_fee.sql`** (aceita líquido menor, grava a tarifa real).
@@ -269,11 +275,11 @@ variáveis da seção 6 já gravadas, backup feito, ninguém usando o sistema.
    em build novo).
 7. Conferir:
    ```bash
-   curl -s https://f1word.online/api/health
+   curl -s https://f-word.top/api/health
    ```
    Esperado: `"sandbox":false,"pixConfigured":true,"payoutsEnabled":true`. Se vier 503,
    leia o log do deploy: é configuração incompleta (a mensagem diz qual variável falta).
-8. **Prova de webhook**: `POST https://f1word.online/api/webhooks/pix/payment/x/<64-hex>`
+8. **Prova de webhook**: `POST https://f-word.top/api/webhooks/pix/payment/x/<64-hex>`
    sem assinatura deve responder **401** de imediato. Se responder 404, `pixConfigured`
    está falso; se responder 500, o corpo bruto não chegou.
 9. **Primeiro administrador**: cadastre-se pelo app, confirme o e-mail, e no SQL Editor:

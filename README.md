@@ -24,4 +24,10 @@ A API hospedada responde com HTTP 503 até receber a configuração de homologa�
 
 ## Domínio
 
-A origem final será `https://f1word.online`. Após a homologação, associe o domínio ao projeto de hospedagem e aplique somente os registros DNS indicados para esse projeto. Valide HTTPS e o destino de `www.f1word.online`. Atualize `PUBLIC_BASE_URL` e as URLs de Auth do Supabase para a origem final na implantação aprovada. As migrações de Pix real (008 e 009) estão pendentes de homologação.
+A origem de produção é `https://f-word.top`, servida pelo projeto Vercel `f1world`, com
+`www.f-word.top` redirecionando 308 para o apex. O DNS é externo ao registrador e aponta
+para a Vercel (`A` no apex e `CNAME` no `www`), sem trocar os nameservers. `PUBLIC_BASE_URL`
+precisa acompanhar o domínio: ela define os hosts aceitos pela API e a URL de callback do
+Pix, então toda troca de domínio exige redeploy. As URLs de Auth do Supabase ainda
+precisam ser atualizadas no painel do projeto (ver `DEPLOY_VERCEL.md`). As migrações de
+Pix real (008 e 009) estão pendentes de homologação.
