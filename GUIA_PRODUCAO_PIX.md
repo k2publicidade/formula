@@ -309,7 +309,7 @@ Sem isso, o risco não é técnico, é contábil.
   ser resolvida no mesmo dia — dinheiro sumido em silêncio é o pior cenário.
 - **Saldo pré-financiado** na 2PP: se zerar, os saques falham e o participante fica com
   reserva travada. Monitorar com alerta.
-- **Fila de saques**: janela atual é segunda a sexta, 10h–17h (Brasília), mínimo R$ 10,
+- **Fila de saques**: janela atual é todos os dias, 10h–17h (Brasília), mínimo R$ 10,
   espera de 6 dias entre pedidos, taxa zero. O prazo de pagamento não está definido em
   lugar nenhum — defina e publique (o antigo era 36h).
 - **Backup** diário do banco (Pro) e teste de restauração trimestral.

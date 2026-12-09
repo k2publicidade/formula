@@ -8,6 +8,7 @@ test('regras consolidadas: compra, dez niveis, ciclo e saque entre carteiras', a
   const {engine,user,setTime,adminExec} = await pgFixture(t,{extra:[]});
   await adminExec(readFileSync(new URL('../../supabase/006_consolidated_rules.sql', import.meta.url), 'utf8'));
   await adminExec(readFileSync(new URL('../../supabase/007_verify_consolidated.sql', import.meta.url), 'utf8'));
+  await adminExec(readFileSync(new URL('../../supabase/012_admin_capabilities.sql', import.meta.url), 'utf8'));
   const admin = await user('admin@test.invalid','admin');
   const chain = [];
   let referrer;
@@ -70,8 +71,18 @@ test('regras consolidadas: compra, dez niveis, ciclo e saque entre carteiras', a
   await act(admin.id,'admin_unilevel_rates',{rates});
   assert.deepEqual((await engine.state(buyer)).unilevelRates,rates);
   await assert.rejects(withdraw('team'),/seis dias/);
-  setTime('2026-12-19T15:00:00Z');
-  await assert.rejects(withdraw('team'),/segunda a sexta/);
-  setTime('2026-12-21T15:00:00Z');
+  setTime('2026-12-20T00:30:00Z');
+  await assert.rejects(withdraw('team'),/10h às 17h/);
+  setTime('2026-12-20T15:00:00Z');
   await withdraw('team');
+
+  // Aprovação manual de fatura pelo painel e troca de indicador.
+  const pending = await act(chain[0],'deposit',{amountCents:5000});
+  const approved = await act(admin.id,'admin_confirm_charge',{chargeId:pending.id,reason:'Pix conferido no extrato'});
+  assert.equal(approved.status,'confirmed');
+  assert.equal((await engine.state(chain[0])).wallets.purchase,5000);
+  await assert.rejects(act(chain[0],'admin_confirm_charge',{chargeId:pending.id,reason:'sem permissao'}),/administrativo/);
+  await act(admin.id,'admin_user',{targetUserId:chain[2],parentId:chain[0]});
+  assert.equal((await engine.state(admin.id)).admin.users.find(u=>u.id===chain[2]).parentId,chain[0]);
+  await assert.rejects(act(admin.id,'admin_user',{targetUserId:chain[0],parentId:chain[2]}),/ciclo/);
 });

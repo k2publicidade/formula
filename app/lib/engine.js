@@ -339,6 +339,22 @@ export function createEngine({ filename = ':memory:', now = () => new Date(), sa
           else run('INSERT INTO codes VALUES (?,?,?,?,?,?,?)',randomUUID(),code,amount,maxUses,expiresAt,Number(payload.enabled),iso(at));
           result=one('SELECT * FROM codes WHERE code=?',code);break;
         }
+        case 'admin_confirm_charge': {
+          const charge=one('SELECT * FROM charges WHERE id=?',String(payload.chargeId));
+          if(!charge) error('Cobrança não encontrada.',404);
+          if(charge.status==='confirmed') {result=charge;break;}
+          if(charge.status!=='pending') error('Cobrança já encerrada com status '+charge.status+'.',409);
+          if(charge.expiresAt<=iso(at)) error('Cobrança expirada; gere uma nova para o participante.',409);
+          const reason=text(payload.reason,3,300);
+          run("UPDATE charges SET status='confirmed',confirmedAt=? WHERE id=?",iso(at),charge.id);
+          if(charge.purpose==='deposit') entry(charge.userId,'deposit','purchase',charge.amountCents,'charge:'+charge.id,'Depósito via Pix',at);
+          else {
+            entry(charge.userId,'purchase_pix','external_pix',-charge.amountCents,'charge:'+charge.id,'Compra direta com Pix',at,'package_revenue');
+            activate(charge.userId,JSON.parse(charge.productSnapshot),'pix',at,'charge:'+charge.id);
+          }
+          audit(userId,'admin_charge_confirmed',{chargeId:charge.id,subject_user_id:charge.userId,amountCents:charge.amountCents,purpose:charge.purpose,reason},at);
+          result=one('SELECT * FROM charges WHERE id=?',charge.id);break;
+        }
         case 'admin_withdrawal': {
           if(!sandbox) error('Liquidação manual indisponível neste ambiente.',403);
           const w=one('SELECT * FROM withdrawals WHERE id=?',String(payload.withdrawalId));if(!w) error('Saque não encontrado.',404);
@@ -363,7 +379,22 @@ export function createEngine({ filename = ':memory:', now = () => new Date(), sa
           if(one('SELECT id FROM users WHERE email=? AND id<>?',email,target.id)) error('E-mail já cadastrado.',409);
           let cpf=target.cpf;
           if(payload.cpf!==undefined) {cpf=String(payload.cpf).replace(/\D/g,'');if(!cpfValid(cpf)) error('CPF inválido.');}
-          run('UPDATE users SET name=?,email=?,phone=?,cpf=? WHERE id=?',name,email,phone,cpf,target.id);result=getUser(target.id);break;
+          let parentId=target.parentId;
+          if(payload.parentId!==undefined) {
+            const next=payload.parentId===null||payload.parentId===''?null:String(payload.parentId);
+            if(next!==target.parentId) {
+              if(!next) parentId=null;
+              else {
+                const parent=one('SELECT id FROM users WHERE id=?',next);if(!parent) error('Indicador inexistente.',404);
+                let cursor=parent.id,guard=0;
+                while(cursor&&guard++<100){if(cursor===target.id) error('Este vínculo criaria um ciclo na rede.',409);cursor=one('SELECT parentId FROM users WHERE id=?',cursor)?.parentId||null;}
+                parentId=parent.id;
+              }
+            }
+          }
+          run('UPDATE users SET name=?,email=?,phone=?,cpf=? WHERE id=?',name,email,phone,cpf,target.id);
+          if(parentId!==target.parentId){run('UPDATE users SET parentId=? WHERE id=?',parentId,target.id);audit(userId,'user_sponsor_changed',{subject_user_id:target.id,before:target.parentId,after:parentId},at);}
+          result=getUser(target.id);break;
         }
         case 'admin_audit_view': {
           const target=requireUser(String(payload.targetUserId));result={ok:true,targetUserId:target.id};break;
@@ -524,7 +555,12 @@ export function createEngine({ filename = ':memory:', now = () => new Date(), sa
     if(user.role==='admin') {
       const users=all('SELECT * FROM users ORDER BY createdAt').map(u=>({...safeUser(u),wallets:Object.fromEntries(['purchase','dividends','blocked','team','reserved'].map(w=>[w,balance(u.id,w)]))}));
       const packages=all('SELECT * FROM packages ORDER BY activatedAt DESC').map(packageView);
-      result.admin={users,withdrawals:all('SELECT w.*,u.name AS userName FROM withdrawals w JOIN users u ON u.id=w.userId ORDER BY w.createdAt DESC').map(safeRecord),tickets:all('SELECT t.*,u.name AS userName FROM tickets t JOIN users u ON u.id=t.userId ORDER BY t.createdAt DESC'),codes:all('SELECT c.*,(SELECT COUNT(*) FROM redemptions r WHERE r.codeId=c.id) AS uses FROM codes c ORDER BY createdAt DESC').map(c=>({...c,enabled:Boolean(c.enabled)})),audit:all('SELECT * FROM audit ORDER BY createdAt DESC,rowid DESC LIMIT 1000').map(a=>({...a,payload:JSON.parse(a.payload)})),metrics:{users:users.length,activeUsers:users.filter(u=>packages.some(p=>p.userId===u.id && p.status==='active')).length,packages:packages.length,purchasesCents:packages.reduce((s,p)=>s+p.paidCents,0),pendingWithdrawals:one("SELECT COUNT(*) AS n FROM withdrawals WHERE status='pending'").n,paymentSources:all('SELECT paymentSource,SUM(paidCents) AS amountCents,COUNT(*) AS count FROM packages GROUP BY paymentSource')},packages,charges:all('SELECT * FROM charges ORDER BY createdAt DESC').map(chargeView),commissions:all('SELECT * FROM commissions ORDER BY createdAt DESC LIMIT 1000'),capAllocations:all('SELECT * FROM cap_allocations ORDER BY createdAt DESC LIMIT 1000'),redemptions:all('SELECT * FROM redemptions ORDER BY createdAt DESC'),ledger:all('SELECT * FROM ledger ORDER BY createdAt DESC,rowid DESC LIMIT 1000')};
+      const adminWithdrawals=all('SELECT w.*,u.name AS userName FROM withdrawals w JOIN users u ON u.id=w.userId ORDER BY w.createdAt DESC').map(safeRecord);
+      const adminCharges=all('SELECT * FROM charges ORDER BY createdAt DESC').map(chargeView);
+      const todayPackages=packages.filter(p=>dateKey(p.activatedAt)===today);
+      const todayWithdrawals=adminWithdrawals.filter(w=>dateKey(w.createdAt)===today);
+      const pendingCharges=adminCharges.filter(c=>c.status==='pending');
+      result.admin={users,withdrawals:adminWithdrawals,tickets:all('SELECT t.*,u.name AS userName FROM tickets t JOIN users u ON u.id=t.userId ORDER BY t.createdAt DESC'),codes:all('SELECT c.*,(SELECT COUNT(*) FROM redemptions r WHERE r.codeId=c.id) AS uses FROM codes c ORDER BY createdAt DESC').map(c=>({...c,enabled:Boolean(c.enabled)})),audit:all('SELECT * FROM audit ORDER BY createdAt DESC,rowid DESC LIMIT 1000').map(a=>({...a,payload:JSON.parse(a.payload)})),metrics:{users:users.length,activeUsers:users.filter(u=>packages.some(p=>p.userId===u.id && p.status==='active')).length,packages:packages.length,purchasesCents:packages.reduce((s,p)=>s+p.paidCents,0),todayPurchasesCents:todayPackages.reduce((s,p)=>s+p.paidCents,0),todayPurchases:todayPackages.length,todayWithdrawalsCents:todayWithdrawals.reduce((s,w)=>s+w.grossCents,0),todayWithdrawals:todayWithdrawals.length,pendingCharges:pendingCharges.length,pendingChargesCents:pendingCharges.reduce((s,c)=>s+c.amountCents,0),pendingWithdrawals:one("SELECT COUNT(*) AS n FROM withdrawals WHERE status='pending'").n,paymentSources:all('SELECT paymentSource,SUM(paidCents) AS amountCents,COUNT(*) AS count FROM packages GROUP BY paymentSource')},packages,charges:adminCharges,commissions:all('SELECT * FROM commissions ORDER BY createdAt DESC LIMIT 1000'),capAllocations:all('SELECT * FROM cap_allocations ORDER BY createdAt DESC LIMIT 1000'),redemptions:all('SELECT * FROM redemptions ORDER BY createdAt DESC'),ledger:all('SELECT * FROM ledger ORDER BY createdAt DESC,rowid DESC LIMIT 1000')};
     }
     return result;
   }

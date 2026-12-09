@@ -4,7 +4,7 @@ import {randomUUID} from 'node:crypto';
 import {createPostgres} from '../lib/postgres.js';
 import {createPostgresEngine} from '../lib/engine-postgres.js';
 
-export async function pgFixture(t,{extra=['008_pix_live.sql','010_payout_fee.sql']}={}){
+export async function pgFixture(t,{extra=['008_pix_live.sql','010_payout_fee.sql','012_admin_capabilities.sql']}={}){
  const p=new PGlite();
  await p.exec(`CREATE ROLE anon; CREATE ROLE authenticated; CREATE ROLE service_role BYPASSRLS;
  CREATE SCHEMA auth;

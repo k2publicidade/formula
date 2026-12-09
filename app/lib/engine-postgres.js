@@ -320,8 +320,7 @@ export function createPostgresEngine({db, now = () => new Date(), sandbox = true
               hourCycle: 'h23'
             }).format(at));
             if (consolidated) {
-              const weekday = new Intl.DateTimeFormat('en-US', {timeZone: 'America/Sao_Paulo', weekday: 'short'}).format(at);
-              if (hour < 10 || hour >= 17 || ['Sat', 'Sun'].includes(weekday)) error('Solicite saques de segunda a sexta, das 10h às 17h de Brasília.');
+              if (hour < 10 || hour >= 17) error('Solicite saques todos os dias, das 10h às 17h de Brasília.');
               const last = await one('SELECT createdAt FROM withdrawals WHERE userId=? ORDER BY createdAt DESC LIMIT 1', userId);
               if (last && Number(at) - Date.parse(last.createdAt) < 6 * DAY) error('Aguarde seis dias desde a última solicitação, em qualquer carteira.');
             } else if (hour < 12 || hour >= 18) error('Solicite saques entre 12h e 18h de Brasília.');
@@ -399,6 +398,33 @@ export function createPostgresEngine({db, now = () => new Date(), sandbox = true
             result = await one('SELECT * FROM codes WHERE code=?', code);
             break;
           }
+        case 'admin_confirm_charge':
+          {
+            const charge = await one('SELECT * FROM charges WHERE id=?', String(payload.chargeId));
+            if (!charge) error('Cobrança não encontrada.', 404);
+            if (charge.status === 'confirmed') {
+              result = await one('SELECT * FROM charge_details WHERE id=?', charge.id);
+              break;
+            }
+            if (charge.status !== 'pending') error('Cobrança já encerrada com status ' + charge.status + '.', 409);
+            if (charge.expiresAt <= iso(at)) error('Cobrança expirada; gere uma nova para o participante.', 409);
+            const reason = text(payload.reason, 3, 300);
+            await run("UPDATE charges SET status='confirmed',confirmedAt=? WHERE id=?", iso(at), charge.id);
+            if (charge.purpose === 'deposit') await entry(charge.userId, 'deposit', 'purchase', charge.amountCents, 'charge:' + charge.id, 'Depósito via Pix', at);
+            else {
+              await entry(charge.userId, 'purchase_pix', 'external_pix', -charge.amountCents, 'charge:' + charge.id, 'Compra direta com Pix', at, 'package_revenue');
+              await activate(charge.userId, JSON.parse(charge.productSnapshot), 'pix', at, 'charge:' + charge.id, charge.id);
+            }
+            await audit(userId, 'admin_charge_confirmed', {
+              chargeId: charge.id,
+              subject_user_id: charge.userId,
+              amountCents: charge.amountCents,
+              purpose: charge.purpose,
+              reason
+            }, at);
+            result = await one('SELECT * FROM charge_details WHERE id=?', charge.id);
+            break;
+          }
         case 'admin_withdrawal':
           {
             if (!sandbox) error('Liquidação manual indisponível neste ambiente.', 403);
@@ -450,7 +476,33 @@ export function createPostgresEngine({db, now = () => new Date(), sandbox = true
               cpf = String(payload.cpf).replace(/\D/g, '');
               if (!cpfValid(cpf)) error('CPF inválido.');
             }
+            let parentId = target.parentId;
+            if (payload.parentId !== undefined) {
+              const next = payload.parentId === null || payload.parentId === '' ? null : String(payload.parentId);
+              if (next !== target.parentId) {
+                if (!next) parentId = null;
+                else {
+                  const parent = await one('SELECT id FROM users WHERE id=?', next);
+                  if (!parent) error('Indicador inexistente.', 404);
+                  let cursor = parent.id, guard = 0;
+                  while (cursor && guard++ < 100) {
+                    if (cursor === target.id) error('Este vínculo criaria um ciclo na rede.', 409);
+                    cursor = (await one('SELECT parentId FROM users WHERE id=?', cursor))?.parentId || null;
+                  }
+                  parentId = parent.id;
+                }
+              }
+            }
             await run('UPDATE users SET name=?,email=?,phone=?,cpf=? WHERE id=?', name, email, phone, cpf, target.id);
+            if (parentId !== target.parentId) {
+              try {
+                await db.query('SELECT f1w.admin_change_sponsor($1,$2,$3,$4)', [target.id, parentId, userId, text(payload.reason || 'Troca de indicador pelo painel administrativo', 3, 300)]);
+              } catch (sponsorError) {
+                if (sponsorError.code === '23514') error('Este vínculo criaria um ciclo na rede.', 409);
+                if (sponsorError.code === '42883' || sponsorError.code === '42501') error('Troca de indicador indisponível: aplique a migration 012 no banco.', 503);
+                throw sponsorError;
+              }
+            }
             result = await getUser(target.id);
             if (consolidated) await audit(userId, 'user_configuration_changed', {before: safeUser(target), after: result}, at);
             break;
@@ -741,9 +793,14 @@ export function createPostgresEngine({db, now = () => new Date(), sandbox = true
         wallets: Object.fromEntries(await Promise.all(['purchase', 'dividends', 'blocked', 'team', 'reserved'].map(async w => [w, await balance(u.id, w)])))
       })));
       const packages = await Promise.all((await all('SELECT * FROM packages ORDER BY activatedAt DESC')).map(packageView));
+      const adminWithdrawals = (await all('SELECT w.*,u.name AS userName FROM withdrawal_details w JOIN users u ON u.id=w.userId ORDER BY w.createdAt DESC')).map(safeRecord);
+      const adminCharges = (await all('SELECT * FROM charge_details ORDER BY createdAt DESC')).map(chargeView);
+      const todayPackages = packages.filter(p => dateKey(p.activatedAt) === today);
+      const todayWithdrawals = adminWithdrawals.filter(w => dateKey(w.createdAt) === today);
+      const pendingCharges = adminCharges.filter(c => c.status === 'pending');
       result.admin = {
         users,
-        withdrawals: (await all('SELECT w.*,u.name AS userName FROM withdrawal_details w JOIN users u ON u.id=w.userId ORDER BY w.createdAt DESC')).map(safeRecord),
+        withdrawals: adminWithdrawals,
         tickets: await all('SELECT t.*,u.name AS userName FROM tickets t JOIN users u ON u.id=t.userId ORDER BY t.createdAt DESC'),
         codes: (await all('SELECT c.*,(SELECT COUNT(*) FROM redemptions r WHERE r.codeId=c.id) AS uses FROM codes c ORDER BY createdAt DESC')).map(c => ({
           ...c,
@@ -758,11 +815,17 @@ export function createPostgresEngine({db, now = () => new Date(), sandbox = true
           activeUsers: users.filter(u => packages.some(p => p.userId === u.id && p.status === 'active')).length,
           packages: packages.length,
           purchasesCents: packages.reduce((s, p) => s + p.paidCents, 0),
-          pendingWithdrawals: (await one("SELECT COUNT(*) AS n FROM withdrawal_details WHERE status IN ('pending','approved')")).n,
+          todayPurchasesCents: todayPackages.reduce((s, p) => s + p.paidCents, 0),
+          todayPurchases: todayPackages.length,
+          todayWithdrawalsCents: todayWithdrawals.reduce((s, w) => s + w.grossCents, 0),
+          todayWithdrawals: todayWithdrawals.length,
+          pendingCharges: pendingCharges.length,
+          pendingChargesCents: pendingCharges.reduce((s, c) => s + c.amountCents, 0),
+          pendingWithdrawals: (await one("SELECT COUNT(*) AS n FROM withdrawals WHERE status IN ('pending','approved')")).n,
           paymentSources: await all('SELECT paymentSource,SUM(paidCents) AS amountCents,COUNT(*) AS count FROM packages GROUP BY paymentSource')
         },
         packages,
-        charges: (await all('SELECT * FROM charge_details ORDER BY createdAt DESC')).map(chargeView),
+        charges: adminCharges,
         commissions: await all(`SELECT c.*,p.userId AS buyerId,p.productName,p.paidCents AS purchasePaidCents,u.parentId AS directReferrerId
           FROM commissions c JOIN packages p ON p.id=c.sourcePackageId JOIN users u ON u.id=p.userId ORDER BY c.createdAt DESC LIMIT 1000`),
         capAllocations: await all('SELECT * FROM cap_allocations ORDER BY createdAt DESC LIMIT 1000'),
