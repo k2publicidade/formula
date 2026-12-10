@@ -64,6 +64,7 @@ export function createSupabaseAuth({db,engine,url,publishableKey,sessionKey,fetc
    const cpf=String(input.cpf||'').replace(/\D/g,''),phone=String(input.phone||'').trim(),name=String(input.name||'Participante').trim();
    if(!/^\d{11}$/.test(cpf)||phone.length<8||phone.length>30||name.length<2||name.length>100)throw fail('Informe CPF, telefone e senha validos.');
    const email=cpfAccountEmail(cpf);
+   if(await db.one('SELECT id FROM users WHERE cpf=?',cpf))throw fail('Este CPF ja possui cadastro. Entre com CPF e senha.',409);
    if(input.referralCode&&!await db.one('SELECT id FROM users WHERE referralCode=?',String(input.referralCode)))throw fail('Indicador inexistente.');
    let tokens;
    try{

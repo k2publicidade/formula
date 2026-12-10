@@ -32,6 +32,27 @@ const cpfValid = value => {
   return true;
 };
 
+// Ativacao por voucher: o schema exige paid_cents>0, entao o pacote entra como
+// compra com desconto integral (100%) e um centavo simbolico; o flag identifica
+// o voucher na interface e bloqueia comissoes para a rede.
+const VOUCHER_DISCOUNT_BPS = 10000;
+const isVoucherPackage = p => Boolean(p) && p.paymentSource === 'purchase' && Number(p.discountBps) === VOUCHER_DISCOUNT_BPS && Number(p.paidCents) <= 1;
+const GROUP_LINK_HOSTS = {
+  whatsapp: ['whatsapp.com', 'wa.me', 'whatsapp.net'],
+  telegram: ['t.me', 'telegram.me', 'telegram.dog', 'telegram.org', 'telegram.com']
+};
+const groupLink = (value, kind) => {
+  const raw = String(value ?? '').trim();
+  if (!raw) return '';
+  if (raw.length > 300) error('Link do grupo muito longo.');
+  let url;
+  try { url = new URL(raw); } catch { error('Link do grupo inválido.'); }
+  if (url.protocol !== 'https:' || url.username || url.password) error('O link do grupo deve usar HTTPS.');
+  const host = url.hostname.toLowerCase();
+  if (!GROUP_LINK_HOSTS[kind].some(domain => host === domain || host.endsWith('.' + domain))) error(kind === 'whatsapp' ? 'Use um link do WhatsApp (chat.whatsapp.com).' : 'Use um link do Telegram (t.me).');
+  return url.toString();
+};
+
 export function createEngine({ filename = ':memory:', now = () => new Date(), sandbox = true, maxDueEvents = 10000 } = {}) {
   integer(maxDueEvents,1,10000);
   if (filename !== ':memory:') mkdirSync(dirname(filename), { recursive: true });
@@ -75,6 +96,9 @@ export function createEngine({ filename = ':memory:', now = () => new Date(), sa
     }
     db.exec('COMMIT');
   } catch(e) {db.exec('ROLLBACK');db.close();throw e;}
+  // CPF unico no ambiente local; bancos antigos com repeticao mantem a
+  // verificacao da aplicacao como barreira.
+  try { db.exec('CREATE UNIQUE INDEX IF NOT EXISTS users_cpf_unique ON users(cpf) WHERE cpf IS NOT NULL'); } catch {}
   const run = (sql, ...args) => db.prepare(sql).run(...args);
   const one = (sql, ...args) => db.prepare(sql).get(...args);
   const all = (sql, ...args) => db.prepare(sql).all(...args);
@@ -88,6 +112,18 @@ export function createEngine({ filename = ':memory:', now = () => new Date(), sa
   const getRaw = id => one('SELECT * FROM users WHERE id=?', id);
   const getUser = id => safeUser(getRaw(id));
   const requireUser = id => getRaw(id) || error('Usuário não encontrado.', 404);
+  // Um CPF pertence a uma única conta: primeiro saque e painel passam por aqui.
+  const assertCpfAvailable = (cpf, exceptId = null) => {
+    if (!cpf) return;
+    const other = exceptId ? one('SELECT id FROM users WHERE cpf=? AND id<>?', cpf, exceptId) : one('SELECT id FROM users WHERE cpf=?', cpf);
+    if (other) error('CPF já cadastrado em outra conta.', 409);
+  };
+  const communityLinks = () => {
+    let stored = {};
+    try { stored = JSON.parse(one("SELECT value FROM settings WHERE key='community_links'")?.value || '{}'); } catch { stored = {}; }
+    const read = kind => typeof stored?.[kind] === 'string' ? stored[kind] : '';
+    return { whatsapp: read('whatsapp'), telegram: read('telegram') };
+  };
   const safeRecord = record => {
     if(!record) return null;
     const {callbackTokenHash,...safe}=record;
@@ -139,6 +175,7 @@ export function createEngine({ filename = ':memory:', now = () => new Date(), sa
     if(!/^\d{11}$/.test(cpf)) error('CPF inválido.');
     const current=one('SELECT cpf FROM users WHERE id=?',userId);
     if(current?.cpf) return getUser(userId);
+    assertCpfAvailable(cpf,userId);
     run('UPDATE users SET cpf=? WHERE id=?',cpf,userId);
     audit(userId,'cpf_registered_on_charge');
     return getUser(userId);
@@ -170,12 +207,16 @@ export function createEngine({ filename = ':memory:', now = () => new Date(), sa
   }
   function activate(userId,snapshot,paymentSource,at,key) {
     const id=randomUUID(), time=Number(new Date(at));
-    run('INSERT INTO packages VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',id,userId,snapshot.id,snapshot.name,snapshot.priceCents,snapshot.paidCents,snapshot.dailyRateBps,snapshot.discountBps,snapshot.priceCents*2,0,'active',iso(time),iso(time+DAY),iso(time+5*DAY),paymentSource);
+    const voucher=paymentSource==='voucher';
+    const storedSource=voucher?'purchase':paymentSource;
+    const paidCents=voucher?1:snapshot.paidCents;
+    const discountBps=voucher?VOUCHER_DISCOUNT_BPS:snapshot.discountBps;
+    run('INSERT INTO packages VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',id,userId,snapshot.id,snapshot.name,snapshot.priceCents,paidCents,snapshot.dailyRateBps,discountBps,snapshot.priceCents*2,0,'active',iso(time),iso(time+DAY),iso(time+5*DAY),storedSource);
     const pkg=one('SELECT * FROM packages WHERE id=?',id);
     const parent=requireUser(userId).parentId;
-    if(parent) commission(parent,pkg,pkg.priceCents,1000,'direct',1,'direct:'+id,at);
-    audit(userId,'package_activated',{packageId:id,paymentSource,request:key},at);
-    return pkg;
+    if(parent && !voucher) commission(parent,pkg,pkg.priceCents,1000,'direct',1,'direct:'+id,at);
+    audit(userId,'package_activated',{packageId:id,paymentSource:voucher?'voucher':storedSource,request:key},at);
+    return {...pkg,voucher};
   }
   function releaseDue(at) {
     const accruals=all('SELECT * FROM accruals WHERE released=0 AND releaseAt<=? ORDER BY releaseAt,id',iso(at));
@@ -214,7 +255,7 @@ export function createEngine({ filename = ':memory:', now = () => new Date(), sa
         run('INSERT INTO accruals VALUES (?,?,?,?,?,?,?,?)',randomUUID(),pkg.id,pkg.userId,paid,releaseAt,0,key,iso(due));
         if(paid) entry(pkg.userId,'dividend','blocked',paid,key,'Dividendo diário de '+pkg.productName,due);
         if(nominal>paid || (pkg.priceCents*pkg.dailyRateBps)%10000) audit(null,'dividend_remainder',{packageId:pkg.id,lostCents:nominal-paid,fractionNumerator:(pkg.priceCents*pkg.dailyRateBps)%10000},due);
-        let ancestor=requireUser(pkg.userId).parentId;
+        let ancestor=isVoucherPackage(pkg)?null:requireUser(pkg.userId).parentId;
         for(let level=1;ancestor && level<=6;level++) {
           commission(ancestor,pkg,paid,[1000,800,600,400,200,100][level-1],'unilevel',level,key+':'+level,due);
           ancestor=requireUser(ancestor).parentId;
@@ -296,7 +337,7 @@ export function createEngine({ filename = ':memory:', now = () => new Date(), sa
           const hour=Number(new Intl.DateTimeFormat('en-US',{timeZone:'America/Sao_Paulo',hour:'numeric',hourCycle:'h23'}).format(at));
           if(hour<12 || hour>=18) error('Solicite saques entre 12h e 18h de Brasília.');
           let cpf=actor.cpf;
-          if(!cpf) {cpf=String(payload.cpf || '').replace(/\D/g,'');if(!cpfValid(cpf)) error('CPF inválido.');run('UPDATE users SET cpf=? WHERE id=?',cpf,userId);}
+          if(!cpf) {cpf=String(payload.cpf || '').replace(/\D/g,'');if(!cpfValid(cpf)) error('CPF inválido.');assertCpfAvailable(cpf,userId);run('UPDATE users SET cpf=? WHERE id=?',cpf,userId);}
           else if(payload.cpf && String(payload.cpf).replace(/\D/g,'')!==cpf) error('Alteração de CPF somente por suporte.');
           const id=randomUUID(), fee=Math.floor(amount*(wallet==='dividends'?700:500)/10000);
           debit(userId,wallet,amount,'withdraw:'+id,'withdraw_reserve','Reserva de saque',at);
@@ -316,6 +357,12 @@ export function createEngine({ filename = ':memory:', now = () => new Date(), sa
         case 'ticket': {
           const id=randomUUID();run('INSERT INTO tickets VALUES (?,?,?,?,?,?,?,?)',id,userId,text(payload.subject,3,150),text(payload.message,3,5000),'open',null,iso(at),iso(at));
           result=one('SELECT * FROM tickets WHERE id=?',id);break;
+        }
+        case 'admin_community': {
+          const links={whatsapp:groupLink(payload.whatsapp,'whatsapp'),telegram:groupLink(payload.telegram,'telegram')};
+          run("INSERT INTO settings VALUES ('community_links',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",JSON.stringify(links));
+          audit(userId,'community_links_updated',links,at);
+          result=links;break;
         }
         case 'admin_product': {
           const product=one('SELECT * FROM products WHERE id=?',String(payload.productId));if(!product) error('Produto não encontrado.',404);
@@ -378,7 +425,7 @@ export function createEngine({ filename = ':memory:', now = () => new Date(), sa
           if(!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) error('E-mail inválido.');
           if(one('SELECT id FROM users WHERE email=? AND id<>?',email,target.id)) error('E-mail já cadastrado.',409);
           let cpf=target.cpf;
-          if(payload.cpf!==undefined) {cpf=String(payload.cpf).replace(/\D/g,'');if(!cpfValid(cpf)) error('CPF inválido.');}
+          if(payload.cpf!==undefined) {const cleared=payload.cpf===null||String(payload.cpf).replace(/\D/g,'')==='';cpf=cleared?null:String(payload.cpf).replace(/\D/g,'');if(!cleared && !cpfValid(cpf)) error('CPF inválido.');if(cpf && cpf!==target.cpf) assertCpfAvailable(cpf,target.id);}
           let parentId=target.parentId;
           if(payload.parentId!==undefined) {
             const next=payload.parentId===null||payload.parentId===''?null:String(payload.parentId);
@@ -395,6 +442,16 @@ export function createEngine({ filename = ':memory:', now = () => new Date(), sa
           run('UPDATE users SET name=?,email=?,phone=?,cpf=? WHERE id=?',name,email,phone,cpf,target.id);
           if(parentId!==target.parentId){run('UPDATE users SET parentId=? WHERE id=?',parentId,target.id);audit(userId,'user_sponsor_changed',{subject_user_id:target.id,before:target.parentId,after:parentId},at);}
           result=getUser(target.id);break;
+        }
+        case 'admin_voucher': {
+          const target=requireUser(String(payload.targetUserId));
+          const product=one('SELECT * FROM products WHERE id=?',String(payload.productId));
+          if(!product) error('Produto não encontrado.',404);
+          if(!product.available) error('Produto indisponível.');
+          const reason=text(payload.reason,3,300);
+          const pkg=activate(target.id,{...product,paidCents:0},'voucher',at,'voucher:'+randomUUID());
+          audit(userId,'voucher_activated',{subject_user_id:target.id,packageId:pkg.id,productId:product.id,priceCents:product.priceCents,reason},at);
+          result=pkg;break;
         }
         case 'admin_audit_view': {
           const target=requireUser(String(payload.targetUserId));result={ok:true,targetUserId:target.id};break;
@@ -545,13 +602,13 @@ export function createEngine({ filename = ':memory:', now = () => new Date(), sa
   function state(userId) {
     const user=requireUser(userId), at=clock();
     const chargeView = c => ({...safeRecord(c),status:c.status==='pending'&&c.expiresAt<=iso(at)?'expired':c.status});
-    const packageView = p => {const pending=Number(one('SELECT COALESCE(SUM(amountCents),0) AS n FROM accruals WHERE packageId=? AND released=0',p.id).n);return {...p,releasePending:pending>0,pendingReleaseCents:pending};};
+    const packageView = p => {const pending=Number(one('SELECT COALESCE(SUM(amountCents),0) AS n FROM accruals WHERE packageId=? AND released=0',p.id).n);return {...p,voucher:isVoucherPackage(p),releasePending:pending>0,pendingReleaseCents:pending};};
     const members=all(`WITH RECURSIVE tree(id,depth) AS (SELECT id,1 FROM users WHERE parentId=? UNION ALL SELECT u.id,t.depth+1 FROM users u JOIN tree t ON u.parentId=t.id) SELECT u.id,u.name,u.phone,u.parentId,t.depth,EXISTS(SELECT 1 FROM packages p WHERE p.userId=u.id AND p.status='active') AS active FROM tree t JOIN users u ON u.id=t.id ORDER BY t.depth,u.createdAt`,userId).map(m=>({...m,active:Boolean(m.active)}));
     const dateKey = d => new Intl.DateTimeFormat('en-CA',{timeZone:'America/Sao_Paulo',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date(d));
     const today=dateKey(at), yesterday=dateKey(Number(at)-DAY), memberIds=new Set(members.map(m=>m.id));
     let todayCents=0,yesterdayCents=0;
     for(const p of all('SELECT userId,paidCents,activatedAt FROM packages')) if(memberIds.has(p.userId)) {const day=dateKey(p.activatedAt);if(day===today)todayCents+=p.paidCents;if(day===yesterday)yesterdayCents+=p.paidCents;}
-    const result={user:safeUser(user),sandbox,now:iso(at),wallets:Object.fromEntries(['purchase','dividends','blocked','team','reserved'].map(w=>[w,balance(userId,w)])),products:all('SELECT * FROM products ORDER BY priceCents').map(p=>({...p,available:Boolean(p.available),comingSoon:isComingSoon(p.id)})),packages:all('SELECT * FROM packages WHERE userId=? ORDER BY activatedAt DESC,id',userId).map(packageView),ledger:all('SELECT * FROM ledger WHERE userId=? ORDER BY createdAt DESC,rowid DESC LIMIT 1000',userId),withdrawals:all('SELECT * FROM withdrawals WHERE userId=? ORDER BY createdAt DESC',userId).map(safeRecord),charges:all('SELECT * FROM charges WHERE userId=? ORDER BY createdAt DESC',userId).map(chargeView),tickets:all('SELECT * FROM tickets WHERE userId=? ORDER BY createdAt DESC',userId),network:{total:members.length,active:members.filter(m=>m.active).length,todayCents,yesterdayCents,members},commissions:all('SELECT * FROM commissions WHERE receiverId=? ORDER BY createdAt DESC LIMIT 1000',userId),provisionalRules:true};
+    const result={user:safeUser(user),sandbox,now:iso(at),communityLinks:communityLinks(),wallets:Object.fromEntries(['purchase','dividends','blocked','team','reserved'].map(w=>[w,balance(userId,w)])),products:all('SELECT * FROM products ORDER BY priceCents').map(p=>({...p,available:Boolean(p.available),comingSoon:isComingSoon(p.id)})),packages:all('SELECT * FROM packages WHERE userId=? ORDER BY activatedAt DESC,id',userId).map(packageView),ledger:all('SELECT * FROM ledger WHERE userId=? ORDER BY createdAt DESC,rowid DESC LIMIT 1000',userId),withdrawals:all('SELECT * FROM withdrawals WHERE userId=? ORDER BY createdAt DESC',userId).map(safeRecord),charges:all('SELECT * FROM charges WHERE userId=? ORDER BY createdAt DESC',userId).map(chargeView),tickets:all('SELECT * FROM tickets WHERE userId=? ORDER BY createdAt DESC',userId),network:{total:members.length,active:members.filter(m=>m.active).length,todayCents,yesterdayCents,members},commissions:all('SELECT * FROM commissions WHERE receiverId=? ORDER BY createdAt DESC LIMIT 1000',userId),provisionalRules:true};
     if(user.role==='admin') {
       const users=all('SELECT * FROM users ORDER BY createdAt').map(u=>({...safeUser(u),wallets:Object.fromEntries(['purchase','dividends','blocked','team','reserved'].map(w=>[w,balance(u.id,w)]))}));
       const packages=all('SELECT * FROM packages ORDER BY activatedAt DESC').map(packageView);

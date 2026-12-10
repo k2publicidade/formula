@@ -32,6 +32,27 @@ const cpfValid = value => {
   }
   return true;
 };
+// Ativacao por voucher: o schema 001 exige paid_cents>0 e aceita apenas
+// payment_source em (purchase,dividends,team,pix). O voucher entra como compra
+// com desconto integral e um centavo simbolico; o flag abaixo o identifica na
+// interface e bloqueia qualquer comissao para a rede.
+const VOUCHER_DISCOUNT_BPS = 10000;
+const isVoucherPackage = p => Boolean(p) && p.paymentSource === 'purchase' && Number(p.discountBps) === VOUCHER_DISCOUNT_BPS && Number(p.paidCents) <= 1;
+const GROUP_LINK_HOSTS = {
+  whatsapp: ['whatsapp.com', 'wa.me', 'whatsapp.net'],
+  telegram: ['t.me', 'telegram.me', 'telegram.dog', 'telegram.org', 'telegram.com']
+};
+const groupLink = (value, kind) => {
+  const raw = String(value ?? '').trim();
+  if (!raw) return '';
+  if (raw.length > 300) error('Link do grupo muito longo.');
+  let url;
+  try { url = new URL(raw); } catch { error('Link do grupo invalido.'); }
+  if (url.protocol !== 'https:' || url.username || url.password) error('O link do grupo deve usar HTTPS.');
+  const host = url.hostname.toLowerCase();
+  if (!GROUP_LINK_HOSTS[kind].some(domain => host === domain || host.endsWith('.' + domain))) error(kind === 'whatsapp' ? 'Use um link do WhatsApp (chat.whatsapp.com).' : 'Use um link do Telegram (t.me).');
+  return url.toString();
+};
 export function createPostgresEngine({db, now = () => new Date(), sandbox = true, maxDueEvents = 10000} = {}) {
   const {one, all, run, transaction} = db;
   integer(maxDueEvents, 1, 10000);
@@ -58,11 +79,26 @@ export function createPostgresEngine({db, now = () => new Date(), sandbox = true
     const row = await getRaw(userId);
     if (!row) error('Conta nao encontrada.', 404);
     if (row.cpf) return getUser(userId);
+    await assertCpfAvailable(cpf, userId);
     await run('UPDATE f1w.users SET cpf=? WHERE id=?', cpf, userId);
     await audit(userId, 'cpf_registered_on_charge');
     return getUser(userId);
   });
   const requireUser = async id => await getRaw(id) || error('Usuário não encontrado.', 404);
+  // Um CPF pertence a uma única conta: cadastro, primeiro saque e painel passam
+  // por aqui antes de gravar a coluna.
+  const assertCpfAvailable = async (cpf, exceptId = null) => {
+    if (!cpf) return;
+    const other = exceptId
+      ? await one('SELECT id FROM users WHERE cpf=? AND id<>?', cpf, exceptId)
+      : await one('SELECT id FROM users WHERE cpf=?', cpf);
+    if (other) error('CPF já cadastrado em outra conta.', 409);
+  };
+  const communityLinks = async () => {
+    const stored = (await one("SELECT value FROM settings WHERE key='community_links'"))?.value;
+    const read = kind => typeof stored?.[kind] === 'string' ? stored[kind] : '';
+    return {whatsapp: read('whatsapp'), telegram: read('telegram')};
+  };
   const safeRecord = record => {
     if (!record) return null;
     const {callbackTokenHash, ...safe} = record;
@@ -104,6 +140,7 @@ export function createPostgresEngine({db, now = () => new Date(), sandbox = true
       const name = text(data.name, 2, 100), phone = text(data.phone, 8, 30);
       const cpf = data.cpf ? String(data.cpf).replace(/\D/g, '') : null;
       if (cpf !== null && !/^\d{11}$/.test(cpf)) error('CPF invalido.');
+      if (cpf) await assertCpfAvailable(cpf, authUser.id);
       let parentId = null;
       if (data.referralCode) {
         parentId = (await one('SELECT id FROM users WHERE referralCode=?', text(data.referralCode, 1, 50)))?.id;
@@ -159,17 +196,21 @@ export function createPostgresEngine({db, now = () => new Date(), sandbox = true
   }
   async function activate(userId, snapshot, paymentSource, at, key, chargeId = null) {
     const id = randomUUID(), time = Number(new Date(at));
-    await run('INSERT INTO packages(id,userId,productId,productName,priceCents,paidCents,dailyRateBps,discountBps,capCents,earnedCents,status,activatedAt,nextAccrualAt,nextReleaseAt,paymentSource,chargeId) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)', id, userId, snapshot.id, snapshot.name, snapshot.priceCents, snapshot.paidCents, snapshot.dailyRateBps, snapshot.discountBps, snapshot.priceCents * 2, 0, 'active', iso(time), iso(time + DAY), iso(time + 5 * DAY), paymentSource, chargeId);
+    const voucher = paymentSource === 'voucher';
+    const storedSource = voucher ? 'purchase' : paymentSource;
+    const paidCents = voucher ? 1 : snapshot.paidCents;
+    const discountBps = voucher ? VOUCHER_DISCOUNT_BPS : snapshot.discountBps;
+    await run('INSERT INTO packages(id,userId,productId,productName,priceCents,paidCents,dailyRateBps,discountBps,capCents,earnedCents,status,activatedAt,nextAccrualAt,nextReleaseAt,paymentSource,chargeId) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)', id, userId, snapshot.id, snapshot.name, snapshot.priceCents, paidCents, snapshot.dailyRateBps, discountBps, snapshot.priceCents * 2, 0, 'active', iso(time), iso(time + DAY), iso(time + 5 * DAY), storedSource, chargeId);
     const pkg = await one('SELECT * FROM packages WHERE id=?', id);
     const parent = (await requireUser(userId)).parentId;
-    if (parent && consolidatedPackage(pkg)) await purchaseCommissions(pkg, parent, at);
-    else if (parent && !await consolidatedRules()) await commission(parent, pkg, pkg.priceCents, 1000, 'direct', 1, 'direct:' + id, at);
+    if (!voucher && parent && consolidatedPackage(pkg)) await purchaseCommissions(pkg, parent, at);
+    else if (!voucher && parent && !await consolidatedRules()) await commission(parent, pkg, pkg.priceCents, 1000, 'direct', 1, 'direct:' + id, at);
     await audit(userId, 'package_activated', {
       packageId: id,
-      paymentSource,
+      paymentSource: voucher ? 'voucher' : storedSource,
       request: key
     }, at);
-    return pkg;
+    return {...pkg, voucher};
   }
   async function releaseDue(at) {
     const accruals = await all('SELECT * FROM accruals WHERE released=0 AND releaseAt<=? ORDER BY releaseAt,id', iso(at));
@@ -214,7 +255,7 @@ export function createPostgresEngine({db, now = () => new Date(), sandbox = true
           lostCents: nominal - paid,
           fractionNumerator: pkg.priceCents * pkg.dailyRateBps % 10000
         }, due);
-        let ancestor = consolidated ? null : (await requireUser(pkg.userId)).parentId;
+        let ancestor = consolidated || isVoucherPackage(pkg) ? null : (await requireUser(pkg.userId)).parentId;
         for (let level = 1; ancestor && level <= 6; level++) {
           await commission(ancestor, pkg, paid, [1000, 800, 600, 400, 200, 100][level - 1], 'unilevel', level, key + ':' + level, due);
           ancestor = (await requireUser(ancestor)).parentId;
@@ -328,6 +369,7 @@ export function createPostgresEngine({db, now = () => new Date(), sandbox = true
             if (!cpf) {
               cpf = String(payload.cpf || '').replace(/\D/g, '');
               if (!cpfValid(cpf)) error('CPF inválido.');
+              await assertCpfAvailable(cpf, userId);
               await run('UPDATE users SET cpf=? WHERE id=?', cpf, userId);
             } else if (payload.cpf && String(payload.cpf).replace(/\D/g, '') !== cpf) error('Alteração de CPF somente por suporte.');
             const id = randomUUID(), fee = consolidated ? 0 : Math.floor(amount * (wallet === 'dividends' ? 700 : 500) / 10000);
@@ -356,6 +398,17 @@ export function createPostgresEngine({db, now = () => new Date(), sandbox = true
             const id = randomUUID();
             await run('INSERT INTO tickets(id,userId,subject,message,status,reply,createdAt,updatedAt) VALUES (?,?,?,?,?,?,?,?)', id, userId, text(payload.subject, 3, 150), text(payload.message, 3, 5000), 'open', null, iso(at), iso(at));
             result = await one('SELECT * FROM tickets WHERE id=?', id);
+            break;
+          }
+        case 'admin_community':
+          {
+            const links = {
+              whatsapp: groupLink(payload.whatsapp, 'whatsapp'),
+              telegram: groupLink(payload.telegram, 'telegram')
+            };
+            await run("INSERT INTO settings(key,value) VALUES ('community_links',?::jsonb) ON CONFLICT(key) DO UPDATE SET value=excluded.value", JSON.stringify(links));
+            await audit(userId, 'community_links_updated', links, at);
+            result = links;
             break;
           }
         case 'admin_product':
@@ -473,8 +526,10 @@ export function createPostgresEngine({db, now = () => new Date(), sandbox = true
             if (await one('SELECT id FROM users WHERE email=? AND id<>?', email, target.id)) error('E-mail já cadastrado.', 409);
             let cpf = target.cpf;
             if (payload.cpf !== undefined) {
-              cpf = String(payload.cpf).replace(/\D/g, '');
-              if (!cpfValid(cpf)) error('CPF inválido.');
+              const cleared = payload.cpf === null || String(payload.cpf).replace(/\D/g, '') === '';
+              cpf = cleared ? null : String(payload.cpf).replace(/\D/g, '');
+              if (!cleared && !cpfValid(cpf)) error('CPF inválido.');
+              if (cpf !== target.cpf && cpf) await assertCpfAvailable(cpf, target.id);
             }
             let parentId = target.parentId;
             if (payload.parentId !== undefined) {
@@ -505,6 +560,28 @@ export function createPostgresEngine({db, now = () => new Date(), sandbox = true
             }
             result = await getUser(target.id);
             if (consolidated) await audit(userId, 'user_configuration_changed', {before: safeUser(target), after: result}, at);
+            break;
+          }
+        case 'admin_voucher':
+          {
+            const target = await requireUser(String(payload.targetUserId));
+            const product = await one('SELECT * FROM products WHERE id=?', String(payload.productId));
+            if (!product) error('Produto não encontrado.', 404);
+            if (!product.available) error('Produto indisponível.');
+            const reason = text(payload.reason, 3, 300);
+            const snapshot = {
+              ...product,
+              paidCents: 0
+            };
+            const pkg = await activate(target.id, snapshot, 'voucher', at, 'voucher:' + randomUUID());
+            await audit(userId, 'voucher_activated', {
+              subject_user_id: target.id,
+              packageId: pkg.id,
+              productId: product.id,
+              priceCents: product.priceCents,
+              reason
+            }, at);
+            result = pkg;
             break;
           }
         case 'admin_audit_view':
@@ -731,6 +808,7 @@ export function createPostgresEngine({db, now = () => new Date(), sandbox = true
       const pending = Number((await one('SELECT COALESCE(SUM(amountCents),0) AS n FROM accruals WHERE packageId=? AND released=0', p.id)).n);
       return {
         ...p,
+        voucher: isVoucherPackage(p),
         releasePending: pending > 0,
         pendingReleaseCents: pending
       };
@@ -761,6 +839,7 @@ export function createPostgresEngine({db, now = () => new Date(), sandbox = true
       wallets: Object.fromEntries(await Promise.all(['purchase', 'dividends', 'blocked', 'team', 'reserved'].map(async w => [w, await balance(userId, w)]))),
       ruleset: consolidated ? 'consolidated' : 'legacy',
       unilevelRates: consolidated ? await unilevelRates() : undefined,
+      communityLinks: await communityLinks(),
       products: (await all(consolidated ? "SELECT * FROM products WHERE id LIKE 'f1w-%' ORDER BY priceCents" : 'SELECT * FROM products ORDER BY priceCents')).map(p => ({
         ...p,
         available: Boolean(p.available),

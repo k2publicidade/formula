@@ -44,8 +44,10 @@ Engine may add fields, must retain these names. Root/UI handle optional arrays g
 - admin_code {code, amountCents, maxUses, expiresAt, enabled:true}
 - admin_withdrawal {withdrawalId,status:'paid'|'rejected'}; sandbox only for paid marker; release reservation on reject once.
 - admin_ticket {ticketId,reply,status:'open'|'closed'}; may update CPF with separately audited admin_user.
-- admin_user {targetUserId,name?,phone?,cpf?}; no password fields.
+- admin_user {targetUserId,name?,phone?,cpf?}; no password fields. Empty cpf clears the document (one CPF per account).
 - admin_adjust {targetUserId,wallet,amountCents,reason}; sandbox only.
+- admin_voucher {targetUserId,productId,reason}; activates a package without charge or network commission, daily accrual unchanged; audit voucher_activated.
+- admin_community {whatsapp,telegram}; https links from WhatsApp/Telegram hosts, stored in settings.community_links and rendered as the official group buttons.
 - admin_tick {advanceHours:number}; sandbox only, admin only; deterministic simulated clock persisted by engine so scheduler follows it. processDue reads simulated now; state.now exposes it. Max 24*365 hours per request to bound work.
 
 ## Explicit provisional sandbox defaults
