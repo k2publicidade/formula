@@ -723,7 +723,7 @@ export function createEngine({ filename = ':memory:', now = () => new Date(), sa
       const row=providerRow(table,id), transactionId=attachProviderTransaction(table,row,data.transactionId);
       const qr=data.qrCode===undefined?row.qrCode:text(data.qrCode,1,100000);
       let paymentUrl=row.paymentUrl;
-      if(data.paymentUrl!==undefined) {
+      if(data.paymentUrl!==undefined && data.paymentUrl!==null) {
         paymentUrl=text(data.paymentUrl,1,4000);
         let parsed;try{parsed=new URL(paymentUrl);}catch{error('URL de pagamento inválida.');}
         if(parsed.protocol!=='https:' || parsed.username || parsed.password) error('URL de pagamento deve usar HTTPS.');

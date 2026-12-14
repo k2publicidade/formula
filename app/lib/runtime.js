@@ -1,5 +1,5 @@
 import { readFileSync } from 'node:fs';
-import { createTwoPPClient } from './pix-provider.js';
+import { createTwoPPClient, createBSPayClient } from './pix-provider.js';
 
 // Segredos podem vir de arquivo protegido (servidor local) ou da variavel
 // direta (Vercel/Edge). O valor nunca e registrado em log.
@@ -20,11 +20,24 @@ export function payoutFromEnv(env = process.env) {
 
 export function pixFromEnv(env = process.env) {
   if (env.LIVE_PIX_ENABLED !== 'true') return { pixClient: null, webhookSecret: null, publicBaseUrl: null };
+  const publicBaseUrl = String(env.PUBLIC_BASE_URL || '').trim();
+  // BSPay tem prioridade quando as credenciais dela estao presentes. A 2PP
+  // continua suportada para nao derrubar ambientes que ainda usam TWOPP_*.
+  const bspayId = secret(env, 'BSPAY_CLIENT_ID');
+  const bspaySecret = secret(env, 'BSPAY_CLIENT_SECRET');
+  if (bspayId || bspaySecret) {
+    const missing = [
+      !bspayId && 'BSPAY_CLIENT_ID', !bspaySecret && 'BSPAY_CLIENT_SECRET', !publicBaseUrl && 'PUBLIC_BASE_URL',
+    ].filter(Boolean);
+    if (missing.length) throw new Error('Configuracao Pix incompleta: ' + missing.join(', '));
+    const baseUrl = String(env.BSPAY_BASE_URL || 'https://api.bspay.co').trim();
+    // Webhook da BSPay e autenticado por IP fixo do provedor, nao por segredo HMAC.
+    return { pixClient: createBSPayClient({ baseUrl, clientId: bspayId, clientSecret: bspaySecret }), webhookSecret: null, publicBaseUrl };
+  }
   const baseUrl = String(env.TWOPP_BASE_URL || '').trim();
   const apiKey = secret(env, 'TWOPP_API_KEY');
   const apiSecret = secret(env, 'TWOPP_API_SECRET');
   const webhookSecret = secret(env, 'TWOPP_WEBHOOK_SECRET');
-  const publicBaseUrl = String(env.PUBLIC_BASE_URL || '').trim();
   const missing = [
     !baseUrl && 'TWOPP_BASE_URL', !apiKey && 'TWOPP_API_KEY', !apiSecret && 'TWOPP_API_SECRET',
     !webhookSecret && 'TWOPP_WEBHOOK_SECRET', !publicBaseUrl && 'PUBLIC_BASE_URL',

@@ -97,9 +97,9 @@ export function createApp({ dataDir, now, sandbox = true, pixClient = null, publ
     const webhookUrl = `${publicBase.origin}/api/webhooks/pix/withdraw/${encodeURIComponent(withdrawal.id)}/${callbackToken}`;
     const document = withdrawal.cpf || String(user.cpf || '').replace(/\D/g, '');
     try {
-      // A 2PP desconta a tarifa do valor enviado. O envio e ampliado pela
-      // estimativa configurada para o participante receber o liquido prometido.
-      const sentCents = payoutAmountCents(withdrawal.netCents, payoutFee);
+      // A 2PP desconta a tarifa do valor enviado e exige o envio ampliado. A
+      // BSPay cobra a tarifa a parte (saldo da conta), entao o envio e o liquido.
+      const sentCents = pixClient.feeModel === 'added' ? withdrawal.netCents : payoutAmountCents(withdrawal.netCents, payoutFee);
       const result = await pixClient.createPayout({ amountCents: sentCents, pixKey: document, customerDocument: document, webhookUrl });
       return engine.recordWithdrawalProvider(withdrawal.id, result);
     } catch (error) {
@@ -136,19 +136,49 @@ export function createApp({ dataDir, now, sandbox = true, pixClient = null, publ
         if (!pixConfigured) throw fail('Webhook nao habilitado.', 404);
         const [, kind, localId, callbackToken] = webhook;
         const raw = await rawBody(req);
-        if (!webhookSecret || !verifyWebhookSignature({ headers: req.headers, rawBody: raw, secret: webhookSecret })) throw fail('Assinatura Pix invalida.', 401);
+        // Cada provedor valida a origem do seu jeito: HMAC do 2PP ou IP fixo da BSPay.
+        const verified = typeof pixClient.verifyWebhook === 'function'
+          ? pixClient.verifyWebhook({ headers: req.headers, rawBody: raw, remoteAddress: req.socket.remoteAddress })
+          : (Boolean(webhookSecret) && verifyWebhookSignature({ headers: req.headers, rawBody: raw, secret: webhookSecret }));
+        if (!verified) throw fail('Assinatura Pix invalida.', 401);
         const valid = kind === 'payment' ? await engine.verifyChargeWebhook(localId, callbackToken) : await engine.verifyWithdrawalWebhook(localId, callbackToken);
         if (!valid) throw fail('Webhook nao autorizado.', 403);
         let payload;
         try { payload = JSON.parse(raw.toString('utf8')); } catch { throw fail('Notificacao invalida.', 400); }
-        const event = parseProviderEvent(payload);
+        if (!sandbox && String(req.headers['x-sandbox'] || '') === '1') {
+          console.error('[pix] webhook de sandbox recusado em modo real: ' + String(kind) + ' ' + String(localId).slice(0, 12));
+          return send(res, 202, { accepted: true, applied: false, sandbox: true });
+        }
+        let event;
+        if (typeof pixClient.parseWebhookEvent === 'function') {
+          try { event = pixClient.parseWebhookEvent(payload, { headers: req.headers }); }
+          catch (error) { console.error('[pix] notificacao invalida: ' + String(error.code || error.message || 'INVALID_EVENT').slice(0, 60)); return send(res, 200, { accepted: true, applied: false, ignored: true }); }
+        } else {
+          event = parseProviderEvent(payload);
+        }
         if (!event) return send(res, 202, { accepted: true, applied: false });
-        if ((event.kind === 'withdraw') !== (kind === 'withdraw')) throw fail('Notificacao incompativel.', 400);
-        const eventId = String(req.headers['x-event-id'] || '').slice(0,200) || undefined;
-        const result = kind === 'payment'
-          ? await engine.applyPixPayment({ chargeId: localId, transactionId: event.transactionId, amountCents: event.amountCents, status: event.status, eventId })
-          : await engine.applyPixPayout({ withdrawalId: localId, transactionId: event.transactionId, amountCents: event.netCents, grossCents: event.amountCents, status: event.status, eventId });
-        return send(res, 200, { accepted: true, applied: Boolean(result.applied) });
+        if (!event.kind) {
+          // Estornos, chargeback e conversoes: registra para conciliacao manual sem
+          // manter a fila de retentativas do provedor ativa.
+          console.error('[pix] evento sem tratamento automatico: ' + String(event.event || 'desconhecido').slice(0, 40) + ' ' + String(localId).slice(0, 12));
+          return send(res, 202, { accepted: true, applied: false, review: true });
+        }
+        if (event.kind !== (kind === 'withdraw' ? 'withdraw' : 'payment')) throw fail('Notificacao incompativel.', 400);
+        const eventId = String(req.headers['x-event-id'] || req.headers['x-webhook-id'] || '').slice(0, 200) || undefined;
+        try {
+          const result = kind === 'payment'
+            ? await engine.applyPixPayment({ chargeId: localId, transactionId: event.transactionId, amountCents: event.amountCents, status: event.status, eventId })
+            : await engine.applyPixPayout({ withdrawalId: localId, transactionId: event.transactionId, amountCents: event.netCents ?? event.amountCents, grossCents: event.grossCents ?? event.amountCents, status: event.status, eventId });
+          return send(res, 200, { accepted: true, applied: Boolean(result.applied) });
+        } catch (error) {
+          if (error.status === 409 && typeof pixClient.parseWebhookEvent === 'function') {
+            // BSPay reenvia por ate 30 h o que nao receber 200. Um evento
+            // divergente exige conciliacao manual e nao mudara de resultado.
+            console.error('[pix] evento conflitante: ' + String(event.event || kind).slice(0, 40) + ' ' + String(localId).slice(0, 12));
+            return send(res, 200, { accepted: true, applied: false, review: true });
+          }
+          throw error;
+        }
       }
       if (path.startsWith('/api/')) {
         const token = sessionToken(req);

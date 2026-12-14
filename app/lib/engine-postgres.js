@@ -949,7 +949,7 @@ export function createPostgresEngine({db, now = () => new Date(), sandbox = true
     return await transaction(async () => {
       let id = input[idField];
       if (!id) {
-        const r = await db.query('SELECT charge_id,withdrawal_id FROM f1w.pix_operations WHERE provider=$1 AND transaction_id=$2', ['2pp', input.transactionId]);
+        const r = await db.query("SELECT charge_id,withdrawal_id FROM f1w.pix_operations WHERE provider IN ('2pp','bspay') AND transaction_id=$2", [input.transactionId]);
         id = table === 'charges' ? r.rows[0]?.chargeId : r.rows[0]?.withdrawalId;
       }
       const row = await providerRow(table, id);
