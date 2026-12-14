@@ -25,7 +25,7 @@ test('PostgreSQL rede, resgate, reabertura do adapter e limite de processamento'
  const results=await Promise.allSettled([parent,child].map(u=>f.engine.execute(u.id,'redeem',{code:'TEST',requestId:'redeem-'+u.id})));
  assert.equal(results.filter(r=>r.status==='fulfilled').length,1);
  const reopened=createPostgresEngine({db:f.db,now:()=>new Date('2026-11-06T15:00:00Z')});
- await reopened.processDue();state=await reopened.state(parent.id);assert.equal(state.wallets.team,410);
+ await reopened.processDue();state=await reopened.state(parent.id);assert.equal(state.wallets.team,400);
  const before=await f.engine.state(parent.id);
  const bounded=createPostgresEngine({db:f.db,now:()=>new Date('2026-11-05T15:00:00Z'),maxDueEvents:1});
  await assert.rejects(bounded.execute(admin.id,'admin_tick',{advanceHours:8760}),/Limite/);
@@ -64,7 +64,7 @@ test('PostgreSQL compra, dividendos, reserva, idempotencia e rollback',async t=>
  await assert.rejects(f.engine.execute(user.id,'purchase',{productId:'alpine',wallet:'purchase',requestId:'buy-2'}),/insuficiente/);
  let state=await f.engine.state(user.id);assert.equal(state.packages.length,1);assert.equal(state.wallets.purchase,0);
  f.setTime('2026-11-10T15:00:00Z');await f.engine.processDue();state=await f.engine.state(user.id);
- assert.equal(state.wallets.dividends,520);assert.equal(state.wallets.blocked,0);
+ assert.equal(state.wallets.dividends,0);assert.equal(state.wallets.blocked,520);
  await f.engine.execute(admin.id,'admin_adjust',{targetUserId:user.id,wallet:'dividends',amountCents:2500,reason:'credito sintetico'});
  const withdrawal=await f.engine.execute(user.id,'withdraw',{wallet:'dividends',amountCents:2500,cpf:'52998224725',requestId:'withdraw-1'});
  assert.equal((await f.engine.state(user.id)).wallets.reserved,2500);

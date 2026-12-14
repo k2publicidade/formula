@@ -2,7 +2,7 @@ import pg from 'pg';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { readFileSync } from 'node:fs';
 
-const tables = new Set(['settings','users','products','packages','ledger','cap_allocations','accruals','commissions','charges','withdrawals','codes','redemptions','tickets','audit','requests','provider_events','pix_operations','charge_details','withdrawal_details']);
+const tables = new Set(['settings','users','products','packages','ledger','cap_allocations','accruals','commissions','charges','withdrawals','codes','redemptions','tickets','audit','requests','provider_events','pix_operations','charge_details','withdrawal_details','cycle_pauses','compensations']);
 export const camel = value => value.replace(/_([a-z])/g, (_, c) => c.toUpperCase());
 const snake = value => value.replace(/[A-Z]/g, c => '_'+c.toLowerCase());
 export function normalizeRow(row) {

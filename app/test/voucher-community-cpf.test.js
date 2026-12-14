@@ -69,7 +69,8 @@ test('PostgreSQL consolidado: voucher sem comissao, grupos no settings e um CPF 
   await f.engine.processDue();
   const memberState = await f.engine.state(member.id);
   assert.equal(memberState.packages[0].voucher, true);
-  assert.equal(memberState.wallets.dividends, 280);
+  assert.equal(memberState.wallets.dividends, 0);
+  assert.equal(memberState.wallets.blocked, 280);
   assert.equal((await f.engine.state(sponsor.id)).wallets.team, 0);
 
   const links = await act(admin.id, 'admin_community', {whatsapp: 'https://chat.whatsapp.com/ABCDEF', telegram: 'https://t.me/+abcdef'});

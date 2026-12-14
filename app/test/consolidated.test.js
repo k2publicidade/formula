@@ -46,8 +46,8 @@ test('regras consolidadas: compra, dez niveis, ciclo e saque entre carteiras', a
   setTime('2026-11-06T15:00:00Z');
   await engine.processDue();
   const state = await engine.state(buyer);
-  assert.equal(state.wallets.dividends,560);
-  assert.equal(state.wallets.blocked,0);
+  assert.equal(state.wallets.dividends,0,'o credito diario fica bloqueado ate 144 h de ciclo');
+  assert.equal(state.wallets.blocked,560);
   assert.ok(state.packages.every(p=>p.earnedCents===280));
   dashboard = await engine.state(admin.id);
   assert.equal(dashboard.admin.commissions.filter(c=>c.sourcePackageId===pack.id).length,10);

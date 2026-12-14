@@ -87,68 +87,63 @@ test('deposit is not a purchase and does not generate a referral commission', t 
   assert.equal(f.state(parent).wallets.team, 400);
 });
 
-test('24-hour accrual and five-day individual unlock; blocked money cannot be spent', t => {
+test('24-hour accrual, blocked wallet and release only at 144 hours', t => {
   const f = fixture(t), user = f.user();
   f.fund(user, 4000); f.buy(user);
   f.advance(23);
   assert.equal(f.state(user).wallets.blocked, 0);
   f.advance(1);
   assert.equal(f.state(user).wallets.blocked, 104);
-  assert.equal(f.state(user).wallets.dividends, 0);
+  assert.equal(f.state(user).wallets.dividends, 0, 'daily credit stays blocked');
   assert.throws(() => f.buy(user, 'Alpine', 'dividends'));
   assert.throws(() => f.action(user, 'withdraw', { wallet: 'dividends', amountCents: 2500, cpf: '52998224725' }));
-  f.advance(96);
+  f.advance(119);
+  assert.equal(f.state(user).wallets.blocked, 520, 'five credits still blocked before the sixth day');
+  assert.equal(f.state(user).wallets.dividends, 0);
+  f.advance(1);
   assert.equal(f.state(user).wallets.blocked, 0);
-  assert.equal(f.state(user).wallets.dividends, 520);
+  assert.equal(f.state(user).wallets.dividends, 624, 'sixth daily credit is released with the cycle');
   f.engine.processDue();
-  assert.equal(f.state(user).wallets.dividends, 520, 'repeated scheduler is idempotent');
+  assert.equal(f.state(user).wallets.dividends, 624, 'repeated scheduler is idempotent');
 });
 
-test('final dividend is partial, own overflow is lost and closed package still unlocks', t => {
+test('final dividend is partial, the cap closes the package and the closing cycle still releases', t => {
   const f = fixture(t), user = f.user();
   f.fund(user, 8000); f.buy(user);
-  const first = f.state(user).packages[0].id;
-  f.advance(75 * 24);
-  assert.equal(f.state(user).wallets.dividends, 7800);
-  f.buy(user);
-  f.advance(2 * 24);
-  let state = f.state(user);
-  const oldPackage = state.packages.find(p => p.id === first);
-  const recentPackage = state.packages.find(p => p.id !== first);
-  assert.equal(oldPackage.earnedCents, 8000);
-  assert.equal(oldPackage.capCents, 8000);
-  assert.notEqual(oldPackage.status, 'active');
-  assert.equal(recentPackage.earnedCents, 208, 'own excess must not transfer');
-  assert.equal(state.wallets.blocked, 408, '200 final cents + 208 new cents are blocked');
-  f.advance(3 * 24);
-  state = f.state(user);
+  f.advance(80 * 24);
+  const state = f.state(user);
+  const pack = state.packages[0];
+  assert.equal(pack.capCents, 8000);
+  assert.equal(pack.earnedCents, 8000, 'cap closes on the partial final credit');
+  assert.equal(pack.status, 'closed');
   assert.equal(state.wallets.blocked, 0);
-  assert.equal(state.wallets.dividends, 8520, '8000 total old plus 520 new');
+  assert.equal(state.wallets.dividends, 8000, 'all credits released at the cycle boundaries');
+  const cut = state.ledger.filter(l => l.kind === 'dividend').map(l => l.amountCents);
+  assert.equal(cut.filter(amount => amount === 96).length, 1, 'last daily credit is 96 instead of 104');
 });
 
-test('five-day cycles are anchored to each acquisition, not a shared calendar', t => {
+test('six-day cycles are anchored to each acquisition, not a shared calendar', t => {
   const f = fixture(t), user = f.user();
   f.fund(user, 8000); f.buy(user);
   f.advance(48); f.buy(user);
   f.advance(72);
-  assert.equal(f.state(user).wallets.dividends, 520);
-  assert.equal(f.state(user).wallets.blocked, 312);
-  f.advance(48);
-  assert.equal(f.state(user).wallets.dividends, 1040);
-  assert.equal(f.state(user).wallets.blocked, 208);
+  assert.equal(f.state(user).wallets.dividends, 0, 'first package releases only at 144 hours');
+  assert.equal(f.state(user).wallets.blocked, 832, 'five credits of the first package and three of the second');
+  f.advance(24);
+  assert.equal(f.state(user).wallets.dividends, 624, 'first package released its six credits');
+  assert.equal(f.state(user).wallets.blocked, 416, 'second package keeps its own cycle (four credits)');
 });
 
-test('unilevel rejects insufficient qualification and uses a final partial dividend as its base', t => {
+test('unilevel is generated once per purchase and requires an own active package', t => {
   const f = fixture(t), parent = f.user(), child = f.user(parent);
-  f.fund(child, 4000); f.buy(child);
-  f.advance(76 * 24);
-  assert.equal(f.state(parent).wallets.team, 0, 'unqualified historical commissions are lost');
-  assert.equal(f.state(child).packages[0].earnedCents, 7904);
+  f.fund(child, 8000); f.buy(child);
+  assert.equal(f.state(parent).wallets.team, 0, 'unqualified commission at purchase time is lost');
   f.fund(parent, 512000); f.buy(parent, 'Ferrari');
-  assert.equal(f.state(parent).wallets.team, 0, 'new qualification does not recover lost events');
-  f.advance(24);
-  assert.equal(f.state(child).packages[0].earnedCents, 8000);
-  assert.equal(f.state(parent).wallets.team, 9, '10% of 96 cents floors to 9, not 10% of nominal 104');
+  assert.equal(f.state(parent).wallets.team, 0, 'new qualification does not recover a past purchase');
+  f.buy(child);
+  assert.equal(f.state(parent).wallets.team, 400, '10% of the 4000 actually paid, once per purchase');
+  f.advance(144);
+  assert.equal(f.state(parent).wallets.team, 400, 'daily credits and cycle releases never pay commission');
 });
 
 test('network overflow without another active cap is lost and cap remains after withdrawing', t => {
@@ -192,25 +187,25 @@ test('network earnings fill smaller caps and carry into next active package', t 
   assert.equal(state.packages.find(p => p.productName === 'Audi').earnedCents, 400);
 });
 
-test('unilevel pays six levels, each on actual dividend, while network counts deeper levels', t => {
+test('unilevel pays six levels once per purchase, over the amount actually paid', t => {
   const f = fixture(t), chain = [f.user()];
   for (let i = 1; i < 8; i++) chain.push(f.user(chain[i - 1]));
-  for (const user of chain) { f.fund(user, 4000); f.buy(user); }
-  const before = chain.map(user => f.state(user).wallets.team);
-  f.advance(24);
-  // Each descendant's Alpine generates 104 cents. Floor per-event cents is provisional.
+  for (const user of chain) f.fund(user, 4000);
+  for (const user of chain) f.buy(user);
   const percentages = [10, 8, 6, 4, 2, 1];
   for (let i = 0; i < chain.length; i++) {
     const count = Math.min(6, chain.length - i - 1);
-    const expected = percentages.slice(0, count).reduce((sum, p) => sum + Math.floor(104 * p / 100), 0);
-    assert.equal(f.state(chain[i]).wallets.team - before[i], expected, `ancestor ${i}`);
+    const expected = percentages.slice(0, count).reduce((sum, p) => sum + Math.floor(4000 * p / 100), 0);
+    assert.equal(f.state(chain[i]).wallets.team, expected, `ancestor ${i}`);
   }
+  f.advance(24);
+  assert.equal(f.state(chain[0]).wallets.team, 1240, 'a daily credit never adds commission');
   assert.equal(f.state(chain[0]).network.total, 7);
   assert.equal(f.state(chain[0]).network.active, 7);
   assert.equal(f.state(chain[0]).network.members.length, 7);
 });
 
-test('discount uses full price for caps, dividends and direct commission; later edits preserve acquisition', t => {
+test('discount uses full price for caps and dividends; commission uses the paid amount', t => {
   const f = fixture(t), parent = f.user(), child = f.user(parent);
   f.fund(parent, 8000); f.buy(parent, 'Audi');
   const audi = f.product('Audi');
@@ -220,7 +215,7 @@ test('discount uses full price for caps, dividends and direct commission; later 
   assert.equal(pack.priceCents, 8000);
   assert.equal(pack.paidCents, 7200);
   assert.equal(pack.capCents, 16000);
-  assert.equal(f.state(parent).wallets.team, 800);
+  assert.equal(f.state(parent).wallets.team, 720, '10% over the 7200 paid, not the integral price');
   f.action(f.admin, 'admin_product', { productId: audi.id, priceCents: 16000, dailyRateBps: 400 });
   f.advance(24);
   pack = f.state(child).packages[0];

@@ -2,6 +2,9 @@
 import {randomUUID, createHash, timingSafeEqual} from 'node:crypto';
 import {isComingSoon} from './catalog.js';
 const DAY = 86400000;
+// Ciclo de liberacao: 24 h de ciclo ativo por credito e 144 h (seis creditos)
+// por liberacao. O sexto credito integra o acumulado liberado na mesma hora.
+const CYCLE = 6 * DAY;
 const iso = value => new Date(value).toISOString();
 const error = (message, status = 400) => {
   throw Object.assign(new Error(message), {
@@ -120,6 +123,24 @@ export function createPostgresEngine({db, now = () => new Date(), sandbox = true
     if (await balance(userId, wallet) < amount) error('Saldo disponível insuficiente.');
     await entry(userId, kind, wallet, -amount, key, description, at);
   };
+  // ---- Ciclo ativo, pausas e conciliacao -----------------------------------
+  // O ciclo e gravado em "tempo ativo" (ativacao + 24 h / + 144 h de ciclo
+  // corrido) e o horario real soma as pausas aplicaveis. Pausas sobrepostas
+  // sao unidas antes da soma (tempo em comum contado uma unica vez).
+  let cycleSupport = null;
+  async function ensureCycleSupport() {
+    if (cycleSupport !== null) return cycleSupport;
+    try {
+      await db.query('SELECT 1 FROM f1w.cycle_pauses LIMIT 1');
+      await db.query('SELECT 1 FROM f1w.compensations LIMIT 1');
+      cycleSupport = true;
+    } catch { cycleSupport = false; }
+    return cycleSupport;
+  }
+  const pauseRows = async () => cycleSupport ? await all('SELECT * FROM cycle_pauses ORDER BY startsAt,id') : [];
+  const requireCycleSupport = () => {
+    if (cycleSupport === false) error('Recurso indisponível: aplique a migration 014 no banco.', 503);
+  };
   const canonical = value => Array.isArray(value) ? value.map(canonical) : value && typeof value === 'object' ? Object.fromEntries(Object.keys(value).sort().map(k => [k, canonical(value[k])])) : value;
   async function provisionUser(authUser, input = {}) {
     if (!authUser?.id || !authUser.email_confirmed_at) error('Confirme seu email para acessar.', 403);
@@ -179,6 +200,67 @@ export function createPostgresEngine({db, now = () => new Date(), sandbox = true
     await run('INSERT INTO commissions(id,receiverId,sourcePackageId,kind,level,requestedCents,paidCents,lostCents,fractionNumerator,reason,eventKey,createdAt) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)', randomUUID(), receiverId, source.id, kind, level, requested, paid, requested - paid, fraction, reason, key, iso(at));
     if (paid) await entry(receiverId, kind, 'team', paid, key, kind === 'direct' ? 'Bônus de indicação direta' : 'Comissão unilevel nível ' + level, at);
   }
+  function pauseWindows(rows, userId) {
+    const intervals = rows
+      .filter(row => (row.scope === 'all' || row.userId === userId) && Number(new Date(row.endsAt)) > Number(new Date(row.startsAt)))
+      .map(row => [Number(new Date(row.startsAt)), Number(new Date(row.endsAt))])
+      .sort((a, b) => a[0] - b[0]);
+    const merged = [];
+    for (const [start, end] of intervals) {
+      const last = merged[merged.length - 1];
+      if (last && start <= last[1]) last[1] = Math.max(last[1], end);
+      else merged.push([start, end]);
+    }
+    return merged;
+  }
+  function wallForActive(activation, activeMs, windows) {
+    let paused = 0, cursor = activation;
+    for (const [start, end] of windows) {
+      if (end <= cursor) continue;
+      const from = Math.max(start, cursor);
+      if ((from - activation) - paused >= activeMs) break;
+      paused += end - from;
+      cursor = end;
+    }
+    return activation + activeMs + paused;
+  }
+  const windowAt = (windows, at) => windows.find(([start, end]) => start <= at && at < end) || null;
+  const cycleFor = (activation, nominal) => Math.max(1, Math.ceil((nominal - activation) / CYCLE));
+  const cycleRelease = (activation, nominal) => activation + cycleFor(activation, nominal) * CYCLE;
+  const nextCycleRelease = (activation, windows, at) => {
+    let cycle = Math.max(1, Math.floor((at - activation) / CYCLE) + 1);
+    while (wallForActive(activation, cycle * CYCLE, windows) <= at && cycle < 100000) cycle++;
+    return activation + cycle * CYCLE;
+  };
+  const displayedRelease = (activation, nominal, windows) => iso(wallForActive(activation, nominal - activation, windows));
+  async function nextReleaseFor(userId, at) {
+    const pauses = await pauseRows();
+    let best = null;
+    for (const pkg of await all('SELECT * FROM packages WHERE userId=?', userId)) {
+      const activation = Number(new Date(pkg.activatedAt)), windows = pauseWindows(pauses, pkg.userId);
+      const first = await one('SELECT createdAt FROM accruals WHERE packageId=? AND released=0 ORDER BY createdAt,id LIMIT 1', pkg.id);
+      const nominal = first ? cycleRelease(activation, Number(new Date(first.createdAt))) : nextCycleRelease(activation, windows, Number(at));
+      const wall = wallForActive(activation, nominal - activation, windows);
+      if (wall > Number(at) && (!best || wall < best)) best = wall;
+    }
+    return best;
+  }
+  async function applyDueCompensations(userId, at) {
+    if (!cycleSupport) return 0;
+    const rows = await all("SELECT * FROM compensations WHERE userId=? AND status='open' AND kind='early_income' AND (releaseAt IS NULL OR releaseAt<=?) ORDER BY createdAt,id", userId, iso(at));
+    let applied = 0;
+    for (const row of rows) {
+      const available = await balance(userId, 'dividends');
+      const amount = Math.min(Number(row.remainingCents), Math.max(0, available));
+      if (amount <= 0) continue;
+      await entry(userId, 'compensation', 'dividends', -amount, 'compensation:' + row.id + ':' + row.remainingCents, 'Compensa\u00e7\u00e3o de saque pago \u00b7 Pix ' + String(row.withdrawalId || '').slice(0, 8), at);
+      const remaining = Number(row.remainingCents) - amount;
+      await run('UPDATE compensations SET remainingCents=?,status=?,settledAt=? WHERE id=?', remaining, remaining === 0 ? 'settled' : 'open', remaining === 0 ? iso(at) : null, row.id);
+      await audit(null, 'compensation_applied', {compensationId: row.id, userId, amountCents: amount, remainingCents: remaining}, at);
+      applied += amount;
+    }
+    return applied;
+  }
   async function purchaseCommissions(source, receiverId, at) {
     const rates = await unilevelRates();
     for (const [index, bps] of rates.entries()) {
@@ -194,17 +276,28 @@ export function createPostgresEngine({db, now = () => new Date(), sandbox = true
       receiverId = (await requireUser(receiverId)).parentId;
     }
   }
+  async function legacyPurchaseCommissions(source, receiverId, at) {
+    const rates = [1000, 800, 600, 400, 200, 100];
+    for (const [index, bps] of rates.entries()) {
+      if (!receiverId) break;
+      const level = index + 1;
+      await commission(receiverId, source, source.paidCents, bps, level === 1 ? 'direct' : 'unilevel', level, 'purchase:' + source.id + ':' + level, at);
+      receiverId = (await requireUser(receiverId)).parentId;
+    }
+  }
   async function activate(userId, snapshot, paymentSource, at, key, chargeId = null) {
     const id = randomUUID(), time = Number(new Date(at));
     const voucher = paymentSource === 'voucher';
     const storedSource = voucher ? 'purchase' : paymentSource;
     const paidCents = voucher ? 1 : snapshot.paidCents;
     const discountBps = voucher ? VOUCHER_DISCOUNT_BPS : snapshot.discountBps;
-    await run('INSERT INTO packages(id,userId,productId,productName,priceCents,paidCents,dailyRateBps,discountBps,capCents,earnedCents,status,activatedAt,nextAccrualAt,nextReleaseAt,paymentSource,chargeId) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)', id, userId, snapshot.id, snapshot.name, snapshot.priceCents, paidCents, snapshot.dailyRateBps, discountBps, snapshot.priceCents * 2, 0, 'active', iso(time), iso(time + DAY), iso(time + 5 * DAY), storedSource, chargeId);
+    await run('INSERT INTO packages(id,userId,productId,productName,priceCents,paidCents,dailyRateBps,discountBps,capCents,earnedCents,status,activatedAt,nextAccrualAt,nextReleaseAt,paymentSource,chargeId) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)', id, userId, snapshot.id, snapshot.name, snapshot.priceCents, paidCents, snapshot.dailyRateBps, discountBps, snapshot.priceCents * 2, 0, 'active', iso(time), iso(time + DAY), iso(time + CYCLE), storedSource, chargeId);
     const pkg = await one('SELECT * FROM packages WHERE id=?', id);
     const parent = (await requireUser(userId)).parentId;
-    if (!voucher && parent && consolidatedPackage(pkg)) await purchaseCommissions(pkg, parent, at);
-    else if (!voucher && parent && !await consolidatedRules()) await commission(parent, pkg, pkg.priceCents, 1000, 'direct', 1, 'direct:' + id, at);
+    if (!voucher && parent) {
+      if (consolidatedPackage(pkg)) await purchaseCommissions(pkg, parent, at);
+      else await legacyPurchaseCommissions(pkg, parent, at);
+    }
     await audit(userId, 'package_activated', {
       packageId: id,
       paymentSource: voucher ? 'voucher' : storedSource,
@@ -212,13 +305,24 @@ export function createPostgresEngine({db, now = () => new Date(), sandbox = true
     }, at);
     return {...pkg, voucher};
   }
-  async function releaseDue(at) {
-    const accruals = await all('SELECT * FROM accruals WHERE released=0 AND releaseAt<=? ORDER BY releaseAt,id', iso(at));
-    for (const a of accruals) {
-      await entry(a.userId, 'release', 'blocked', -a.amountCents, 'release:' + a.id, 'Liberação do ciclo de cinco dias', a.releaseAt, 'dividends');
-      await entry(a.userId, 'release', 'dividends', a.amountCents, 'release:' + a.id, 'Dividendo liberado para uso', a.releaseAt, 'blocked');
-      await run('UPDATE accruals SET released=1 WHERE id=?', a.id);
+  async function releaseDue(at, pauses) {
+    const limit = Number(at);
+    const touched = new Set();
+    for (const a of await all('SELECT * FROM accruals WHERE released=0 ORDER BY releaseAt,id')) {
+      const pkg = await one('SELECT activatedAt FROM packages WHERE id=?', a.packageId);
+      if (!pkg) continue;
+      const activation = Number(new Date(pkg.activatedAt)), windows = pauseWindows(pauses, a.userId);
+      const nominal = cycleRelease(activation, Number(new Date(a.createdAt)));
+      const effective = wallForActive(activation, nominal - activation, windows);
+      if (effective > limit) continue;
+      if (Number(a.amountCents) > 0) {
+        await entry(a.userId, 'release', 'blocked', -a.amountCents, 'release:' + a.id, 'Libera\u00e7\u00e3o do ciclo de seis dias', new Date(effective), 'dividends');
+        await entry(a.userId, 'release', 'dividends', a.amountCents, 'release:' + a.id, 'Rendimento liberado para uso', new Date(effective), 'blocked');
+      }
+      await run('UPDATE accruals SET released=? WHERE id=?', true, a.id);
+      touched.add(a.userId);
     }
+    for (const userId of touched) await applyDueCompensations(userId, at);
   }
   async function validateDueWork(end) {
     let work = Number((await one('SELECT COUNT(*) AS n FROM accruals WHERE released=0 AND releaseAt<=?', iso(end))).n);
@@ -232,42 +336,43 @@ export function createPostgresEngine({db, now = () => new Date(), sandbox = true
     }
   }
   async function processDue(asOf = null) {
+    await ensureCycleSupport();
     return await transaction(async () => {
       const end = asOf ?? await clock();
+      const limit = Number(end);
+      const pauses = await pauseRows();
       let count = 0;
-      const consolidated = await consolidatedRules();
       await validateDueWork(end);
-      while (true) {
-        const pkg = await one("SELECT * FROM packages WHERE status='active' AND nextAccrualAt<=? ORDER BY nextAccrualAt,id LIMIT 1", iso(end));
-        if (!pkg) break;
-        const due = Number(new Date(pkg.nextAccrualAt)), key = 'dividend:' + pkg.id + ':' + pkg.nextAccrualAt;
-        const nominal = Math.floor(pkg.priceCents * pkg.dailyRateBps / 10000);
-        const paid = await consumeCap(pkg, nominal, 'dividend', key, due);
+      for (const pkg of await all("SELECT * FROM packages WHERE status='active' AND nextAccrualAt<=? ORDER BY nextAccrualAt,id", iso(end))) {
         const activation = Number(new Date(pkg.activatedAt));
-        const cycle = Math.ceil((due - activation) / (5 * DAY));
-        const immediate = consolidatedPackage(pkg);
-        const releaseAt = iso(immediate ? due : activation + cycle * 5 * DAY);
-        await run('INSERT INTO accruals(id,packageId,userId,amountCents,releaseAt,released,eventKey,createdAt) VALUES (?,?,?,?,?,?,?,?)', randomUUID(), pkg.id, pkg.userId, paid, releaseAt, immediate, key, iso(due));
-        if (paid) await entry(pkg.userId, 'dividend', immediate ? 'dividends' : 'blocked', paid, key, 'Rendimento diário de ' + pkg.productName, due);
-        if (immediate && pkg.earnedCents + paid === pkg.capCents) await audit(pkg.userId, 'package_closed', {packageId: pkg.id}, due);
-        if (nominal > paid || pkg.priceCents * pkg.dailyRateBps % 10000) await audit(null, 'dividend_remainder', {
-          packageId: pkg.id,
-          lostCents: nominal - paid,
-          fractionNumerator: pkg.priceCents * pkg.dailyRateBps % 10000
-        }, due);
-        let ancestor = consolidated || isVoucherPackage(pkg) ? null : (await requireUser(pkg.userId)).parentId;
-        for (let level = 1; ancestor && level <= 6; level++) {
-          await commission(ancestor, pkg, paid, [1000, 800, 600, 400, 200, 100][level - 1], 'unilevel', level, key + ':' + level, due);
-          ancestor = (await requireUser(ancestor)).parentId;
+        const windows = pauseWindows(pauses, pkg.userId);
+        while (true) {
+          const current = await one('SELECT * FROM packages WHERE id=?', pkg.id);
+          if (!current || current.status !== 'active') break;
+          const due = Number(new Date(current.nextAccrualAt));
+          if (wallForActive(activation, due - activation, windows) > limit) break;
+          const key = 'dividend:' + pkg.id + ':' + current.nextAccrualAt;
+          if (!await one('SELECT id FROM accruals WHERE eventKey=?', key)) {
+            const nominal = Math.floor(current.priceCents * current.dailyRateBps / 10000);
+            const paid = await consumeCap(current, nominal, 'dividend', key, new Date(due));
+            await run('INSERT INTO accruals(id,packageId,userId,amountCents,releaseAt,released,eventKey,createdAt) VALUES (?,?,?,?,?,?,?,?)', randomUUID(), pkg.id, pkg.userId, paid, iso(cycleRelease(activation, due)), false, key, iso(due));
+            if (paid) await entry(pkg.userId, 'dividend', 'blocked', paid, key, 'Rendimento di\u00e1rio de ' + current.productName, new Date(due));
+            if (nominal > paid || current.priceCents * current.dailyRateBps % 10000) await audit(null, 'dividend_remainder', {
+              packageId: pkg.id,
+              lostCents: nominal - paid,
+              fractionNumerator: current.priceCents * current.dailyRateBps % 10000
+            }, new Date(due));
+            count++;
+          }
+          await run('UPDATE packages SET nextAccrualAt=? WHERE id=?', iso(due + DAY), pkg.id);
         }
-        await run('UPDATE packages SET nextAccrualAt=?,nextReleaseAt=? WHERE id=?', iso(due + DAY), iso(activation + (Math.floor((due - activation) / (5 * DAY)) + 1) * 5 * DAY), pkg.id);
-        count++;
       }
-      await releaseDue(end);
-      for (const pkg of await all("SELECT id,activatedAt FROM packages WHERE productId NOT LIKE 'f1w-%'")) {
-        const pending = (await one('SELECT MIN(releaseAt) AS t FROM accruals WHERE packageId=? AND released=0', pkg.id))?.t;
-        const next = Number(new Date(pkg.activatedAt)) + (Math.floor((Number(end) - Number(new Date(pkg.activatedAt))) / (5 * DAY)) + 1) * 5 * DAY;
-        await run('UPDATE packages SET nextReleaseAt=? WHERE id=?', pending || iso(next), pkg.id);
+      await releaseDue(end, pauses);
+      for (const pkg of await all('SELECT * FROM packages')) {
+        const activation = Number(new Date(pkg.activatedAt)), windows = pauseWindows(pauses, pkg.userId);
+        const first = await one('SELECT createdAt FROM accruals WHERE packageId=? AND released=0 ORDER BY createdAt,id LIMIT 1', pkg.id);
+        const nominal = first ? cycleRelease(activation, Number(new Date(first.createdAt))) : nextCycleRelease(activation, windows, limit);
+        await run('UPDATE packages SET nextReleaseAt=? WHERE id=?', iso(wallForActive(activation, nominal - activation, windows)), pkg.id);
       }
       return {
         processed: count,
@@ -278,6 +383,7 @@ export function createPostgresEngine({db, now = () => new Date(), sandbox = true
   async function execute(userId, action, payload = {}) {
     if (['purchase', 'deposit', 'withdraw', 'redeem'].includes(action)) text(payload.requestId, 1, 100);
     await requireUser(userId);
+    await ensureCycleSupport();
     const consolidated = await consolidatedRules();
     if (!consolidated) await processDue();
     const operationResult = await transaction(async () => {
@@ -606,6 +712,133 @@ export function createPostgresEngine({db, now = () => new Date(), sandbox = true
             };
             break;
           }
+        case 'admin_freeze_cycles':
+          {
+            requireCycleSupport();
+            const scope = payload.scope === 'all' ? 'all' : payload.scope === 'user' ? 'user' : error('Escolha todos os usuários ou um usuário específico.');
+            const hours = integer(payload.hours, 1, 8760), reason = text(payload.reason, 3, 300);
+            let targetId = null;
+            if (scope === 'user') {
+              const target = await requireUser(String(payload.userId || ''));
+              targetId = target.id;
+            }
+            const id = randomUUID(), endsAt = new Date(Number(at) + hours * 3600000);
+            await run('INSERT INTO cycle_pauses(id,scope,userId,startsAt,endsAt,reason,createdBy,createdAt,resumedAt,resumedBy) VALUES (?,?,?,?,?,?,?,?,?,?)', id, scope, targetId, iso(at), iso(endsAt), reason, userId, iso(at), null, null);
+            await audit(userId, 'cycles_frozen', {pauseId: id, scope, subject_user_id: targetId, hours, endsAt: iso(endsAt), reason}, at);
+            result = {...await one('SELECT * FROM cycle_pauses WHERE id=?', id), now: iso(at)};
+            break;
+          }
+        case 'admin_resume_cycles':
+          {
+            requireCycleSupport();
+            const now = Number(at);
+            const rows = await all('SELECT * FROM cycle_pauses ORDER BY startsAt');
+            const resume = rows.filter(row => Number(new Date(row.endsAt)) > now && (payload.pauseId ? row.id === String(payload.pauseId) : payload.scope ? (payload.scope === 'all' ? row.scope === 'all' : row.scope === 'user' && row.userId === String(payload.userId)) : false));
+            if (!resume.length) error('Nenhuma pausa ativa para retomar.', 404);
+            for (const row of resume) {
+              await run('UPDATE cycle_pauses SET endsAt=?,resumedAt=?,resumedBy=? WHERE id=?', iso(at), iso(at), userId, row.id);
+              await audit(userId, 'cycles_resumed', {pauseId: row.id, scope: row.scope, subject_user_id: row.userId, reason: payload.reason ? text(payload.reason, 3, 300) : null}, at);
+            }
+            result = {resumed: resume.length, now: iso(at)};
+            break;
+          }
+        case 'admin_reblock':
+          {
+            requireCycleSupport();
+            const target = await requireUser(String(payload.targetUserId));
+            const pkg = await one('SELECT * FROM packages WHERE id=? AND userId=?', String(payload.packageId), target.id);
+            if (!pkg) error('Pacote não encontrado para esta conta.', 404);
+            const amount = integer(payload.amountCents, 1, 100000000), reason = text(payload.reason, 3, 300);
+            if (await balance(target.id, 'dividends') < amount) error('Saldo liberado insuficiente para voltar ao bloqueio.');
+            const activation = Number(new Date(pkg.activatedAt)), windows = pauseWindows(await pauseRows(), target.id);
+            let cycle = Math.max(1, Math.floor((Number(at) - activation) / CYCLE) + 1);
+            while (wallForActive(activation, cycle * CYCLE, windows) <= Number(at) && cycle < 100000) cycle++;
+            const nominal = activation + cycle * CYCLE, key = 'reblock:' + randomUUID();
+            await entry(target.id, 'reblock', 'dividends', -amount, key, reason, at);
+            await entry(target.id, 'reblock', 'blocked', amount, key, reason, at);
+            await run('INSERT INTO accruals(id,packageId,userId,amountCents,releaseAt,released,eventKey,createdAt) VALUES (?,?,?,?,?,?,?,?)', randomUUID(), pkg.id, target.id, amount, iso(nominal), false, key, iso(nominal));
+            await audit(userId, 'early_release_reblocked', {subject_user_id: target.id, packageId: pkg.id, amountCents: amount, releaseAt: displayedRelease(activation, nominal, windows), reason}, at);
+            result = {amountCents: amount, packageId: pkg.id, releaseAt: displayedRelease(activation, nominal, windows)};
+            break;
+          }
+        case 'admin_withdrawal_cancel':
+          {
+            const w = await one('SELECT * FROM withdrawals WHERE id=?', String(payload.withdrawalId));
+            if (!w) error('Saque não encontrado.', 404);
+            if (!['pending', 'approved'].includes(w.status)) error('Somente saque em aberto pode ser cancelado e devolvido.', 409);
+            if (['submitting', 'unknown'].includes(w.providerState)) error('Status do Pix incerto: mantenha a reserva até conciliar.', 409);
+            if (payload.pixCancelled !== true) error('Confirme o cancelamento do Pix no provedor antes de devolver o valor.');
+            const reason = text(payload.reason, 3, 300), key = 'cancel:' + w.id;
+            await debit(w.userId, 'reserved', w.grossCents, key, 'withdraw_cancelled', 'Cancelamento de saque', at);
+            let releaseAt = null, packageId = null;
+            if (payload.destination === 'blocked') {
+              requireCycleSupport();
+              const target = await requireUser(w.userId);
+              const pkg = await one('SELECT * FROM packages WHERE id=? AND userId=?', String(payload.packageId), target.id);
+              if (!pkg) error('Escolha o pacote que sustenta a liberação.');
+              const activation = Number(new Date(pkg.activatedAt)), windows = pauseWindows(await pauseRows(), target.id);
+              let cycle = Math.max(1, Math.floor((Number(at) - activation) / CYCLE) + 1);
+              while (wallForActive(activation, cycle * CYCLE, windows) <= Number(at) && cycle < 100000) cycle++;
+              const nominal = activation + cycle * CYCLE;
+              packageId = pkg.id; releaseAt = displayedRelease(activation, nominal, windows);
+              await entry(w.userId, 'withdraw_cancelled', 'blocked', w.grossCents, key, 'Devolução de saque cancelado ao bloqueio', at, 'reserved');
+              await run('INSERT INTO accruals(id,packageId,userId,amountCents,releaseAt,released,eventKey,createdAt) VALUES (?,?,?,?,?,?,?,?)', randomUUID(), pkg.id, w.userId, w.grossCents, iso(nominal), false, key, iso(nominal));
+            } else await entry(w.userId, 'withdraw_cancelled', w.wallet, w.grossCents, key, 'Devolução de saque cancelado', at, 'reserved');
+            await run("UPDATE withdrawals SET status='rejected',updatedAt=? WHERE id=?", iso(at), w.id);
+            await audit(userId, 'withdrawal_cancelled_manual', {withdrawalId: w.id, subject_user_id: w.userId, grossCents: w.grossCents, destination: payload.destination === 'blocked' ? 'blocked' : w.wallet, releaseAt, packageId, reason}, at);
+            result = await one('SELECT * FROM withdrawals WHERE id=?', w.id);
+            break;
+          }
+        case 'admin_compensation':
+          {
+            requireCycleSupport();
+            const target = await requireUser(String(payload.targetUserId));
+            const w = await one('SELECT * FROM withdrawals WHERE id=? AND userId=?', String(payload.withdrawalId), target.id);
+            if (!w) error('Saque pago não encontrado para esta conta.', 404);
+            if (w.status !== 'paid') error('A compensação exige saque já pago.', 409);
+            const amount = integer(payload.amountCents, 1, w.grossCents), reason = text(payload.reason, 3, 300);
+            const kind = payload.kind === 'commission' ? 'commission' : 'early_income';
+            let releaseAt = payload.releaseAt ? iso(payload.releaseAt) : null;
+            if (!releaseAt) {
+              const best = await nextReleaseFor(target.id, at);
+              if (kind === 'early_income' && !best) error('Sem liberação futura para vincular a compensação.');
+              releaseAt = best ? iso(best) : null;
+            }
+            const id = randomUUID();
+            await run('INSERT INTO compensations(id,userId,withdrawalId,packageId,kind,amountCents,remainingCents,releaseAt,status,reason,createdBy,createdAt,settledAt) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)', id, target.id, w.id, payload.packageId ? String(payload.packageId) : null, kind, amount, amount, releaseAt, 'open', reason, userId, iso(at), null);
+            await audit(userId, 'compensation_registered', {compensationId: id, subject_user_id: target.id, withdrawalId: w.id, amountCents: amount, kind, releaseAt, reason}, at);
+            result = await one('SELECT * FROM compensations WHERE id=?', id);
+            break;
+          }
+        case 'admin_compensation_settle':
+          {
+            requireCycleSupport();
+            const row = await one('SELECT * FROM compensations WHERE id=?', String(payload.compensationId));
+            if (!row) error('Compensação não encontrada.', 404);
+            if (row.status === 'settled') {
+              result = row;
+              break;
+            }
+            const reason = text(payload.reason, 3, 300);
+            await run("UPDATE compensations SET status='reconciled',remainingCents=0,settledAt=? WHERE id=?", iso(at), row.id);
+            await audit(userId, 'compensation_reconciled', {compensationId: row.id, subject_user_id: row.userId, amountCents: row.remainingCents, reason}, at);
+            result = await one('SELECT * FROM compensations WHERE id=?', row.id);
+            break;
+          }
+        case 'admin_reverse_commission':
+          {
+            const c = await one('SELECT * FROM commissions WHERE id=?', String(payload.commissionId));
+            if (!c) error('Comissão não encontrada.', 404);
+            if (Number(c.paidCents) <= 0) error('Comissão sem valor creditado.');
+            const key = 'reversal:' + c.id;
+            if (await one("SELECT id FROM ledger WHERE kind='commission_reversal' AND eventKey=?", key)) error('Comissão já estornada.', 409);
+            if (await balance(c.receiverId, 'team') < Number(c.paidCents)) error('Saldo da Carteira Equipe insuficiente para estornar; registre a parcela como compensação.');
+            const reason = text(payload.reason, 3, 300);
+            await entry(c.receiverId, 'commission_reversal', 'team', -Number(c.paidCents), key, 'Estorno de comissão · ' + reason, at);
+            await audit(userId, 'commission_reversed', {commissionId: c.id, sourcePackageId: c.sourcePackageId, receiverId: c.receiverId, level: c.level, amountCents: Number(c.paidCents), reason}, at);
+            result = {ok: true, commissionId: c.id, amountCents: Number(c.paidCents)};
+            break;
+          }
         case 'admin_tick':
           {
             if (!sandbox) error('Avanço do relógio indisponível neste ambiente.', 403);
@@ -799,20 +1032,33 @@ export function createPostgresEngine({db, now = () => new Date(), sandbox = true
   };
   async function state(userId) {
     const user = await requireUser(userId), at = await clock();
+    const limit = Number(at);
+    const pauses = await pauseRows();
     const consolidated = await consolidatedRules();
     const chargeView = c => ({
       ...safeRecord(c),
       status: c.status === 'pending' && c.expiresAt <= iso(at) ? 'expired' : c.status
     });
     const packageView = async p => {
+      const activation = Number(new Date(p.activatedAt)), windows = pauseWindows(pauses, p.userId);
       const pending = Number((await one('SELECT COALESCE(SUM(amountCents),0) AS n FROM accruals WHERE packageId=? AND released=0', p.id)).n);
+      const first = await one('SELECT createdAt FROM accruals WHERE packageId=? AND released=0 ORDER BY createdAt,id LIMIT 1', p.id);
+      const nominal = first ? cycleRelease(activation, Number(new Date(first.createdAt))) : nextCycleRelease(activation, windows, limit);
+      const activeWindow = windowAt(windows, limit);
       return {
         ...p,
         voucher: isVoucherPackage(p),
         releasePending: pending > 0,
-        pendingReleaseCents: pending
+        pendingReleaseCents: pending,
+        blockedCents: pending,
+        nextAccrualAt: p.status === 'active' ? iso(wallForActive(activation, Number(new Date(p.nextAccrualAt)) - activation, windows)) : p.nextAccrualAt,
+        nextReleaseAt: iso(wallForActive(activation, nominal - activation, windows)),
+        cyclePaused: Boolean(activeWindow),
+        cycleResumeAt: activeWindow ? iso(activeWindow[1]) : null,
+        cycleHours: CYCLE / 3600000
       };
     };
+    const userWindow = windowAt(pauseWindows(pauses, userId), limit);
     const members = (await all(`WITH RECURSIVE tree(id,depth) AS (SELECT id,1 FROM users WHERE parentId=? UNION ALL SELECT u.id,t.depth+1 FROM users u JOIN tree t ON u.parentId=t.id) SELECT u.id,u.parentId,t.depth,EXISTS(SELECT 1 FROM packages p WHERE p.userId=u.id AND p.status='active') AS active FROM tree t JOIN users u ON u.id=t.id ORDER BY t.depth,u.createdAt`, userId)).map(m => ({
       ...m,
       name: 'Participante',
@@ -836,6 +1082,7 @@ export function createPostgresEngine({db, now = () => new Date(), sandbox = true
       user: safeUser(user),
       sandbox,
       now: iso(at),
+      cyclePause: {active: Boolean(userWindow), resumedAt: userWindow ? iso(userWindow[1]) : null, cycleHours: CYCLE / 3600000},
       wallets: Object.fromEntries(await Promise.all(['purchase', 'dividends', 'blocked', 'team', 'reserved'].map(async w => [w, await balance(userId, w)]))),
       ruleset: consolidated ? 'consolidated' : 'legacy',
       unilevelRates: consolidated ? await unilevelRates() : undefined,
@@ -858,6 +1105,7 @@ export function createPostgresEngine({db, now = () => new Date(), sandbox = true
         members
       },
       commissions: await all('SELECT * FROM commissions WHERE receiverId=? ORDER BY createdAt DESC LIMIT 1000', userId),
+      compensations: cycleSupport ? await all('SELECT * FROM compensations WHERE userId=? ORDER BY createdAt DESC LIMIT 200', userId) : [],
       notifications: consolidated ? await all(`
         SELECT id,kind,description,createdAt FROM ledger WHERE userId=? AND (wallet<>'reserved' OR kind='withdraw_paid') AND kind IN ('deposit','purchase','dividend','unilevel','withdraw_reserve','withdraw_paid','withdraw_rejected')
         UNION ALL SELECT id,'registration','Novo cadastro por sua indicação',createdAt FROM users WHERE parentId=?
@@ -905,11 +1153,15 @@ export function createPostgresEngine({db, now = () => new Date(), sandbox = true
         },
         packages,
         charges: adminCharges,
-        commissions: await all(`SELECT c.*,p.userId AS buyerId,p.productName,p.paidCents AS purchasePaidCents,u.parentId AS directReferrerId
-          FROM commissions c JOIN packages p ON p.id=c.sourcePackageId JOIN users u ON u.id=p.userId ORDER BY c.createdAt DESC LIMIT 1000`),
+        commissions: (await all(`SELECT c.*,p.userId AS buyerId,p.productName,p.paidCents AS purchasePaidCents,u.parentId AS directReferrerId,
+          EXISTS(SELECT 1 FROM ledger l WHERE l.kind='commission_reversal' AND l.eventKey='reversal:'||c.id) AS reversed
+          FROM commissions c JOIN packages p ON p.id=c.sourcePackageId JOIN users u ON u.id=p.userId ORDER BY c.createdAt DESC LIMIT 1000`)).map(c => ({...c, reversed: Boolean(c.reversed)})),
         capAllocations: await all('SELECT * FROM cap_allocations ORDER BY createdAt DESC LIMIT 1000'),
         redemptions: await all('SELECT * FROM redemptions ORDER BY createdAt DESC'),
-        ledger: await all('SELECT * FROM ledger ORDER BY createdAt DESC,rowid DESC LIMIT 1000')
+        ledger: await all('SELECT * FROM ledger ORDER BY createdAt DESC,rowid DESC LIMIT 1000'),
+        cyclePauses: cycleSupport ? (await all('SELECT * FROM cycle_pauses ORDER BY startsAt DESC LIMIT 100')).map(p => ({...p, active: Number(new Date(p.endsAt)) > limit})) : [],
+        compensations: cycleSupport ? await all("SELECT c.*,u.name AS targetName,COALESCE(w.cpf,'') AS withdrawalCpf FROM compensations c JOIN users u ON u.id=c.userId LEFT JOIN withdrawals w ON w.id=c.withdrawalId ORDER BY c.createdAt DESC LIMIT 200") : [],
+        cycleSupport
       };
     }
     return result;
@@ -919,7 +1171,10 @@ export function createPostgresEngine({db, now = () => new Date(), sandbox = true
     registerCpf,
     hasAdmin: async () => Boolean(await one("SELECT id FROM users WHERE role='admin' LIMIT 1")),
     getUser,
-    state: async id => await transaction(async () => await state(id)),
+    state: async id => {
+      await ensureCycleSupport();
+      return await transaction(async () => await state(id));
+    },
     execute,
     processDue,
     ...providerMethods,

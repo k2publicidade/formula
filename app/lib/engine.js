@@ -5,6 +5,9 @@ import { dirname } from 'node:path';
 import { isComingSoon } from './catalog.js';
 
 const DAY = 86400000;
+// Ciclo de liberacao: 24 h de ciclo ativo por credito e 144 h (seis creditos)
+// por liberacao. O sexto credito integra o acumulado liberado na mesma hora.
+const CYCLE = 6 * DAY;
 const iso = value => new Date(value).toISOString();
 const error = (message, status = 400) => { throw Object.assign(new Error(message), { status }); };
 const integer = (value, min = 0, max = 100000000000) => {
@@ -74,6 +77,10 @@ export function createEngine({ filename = ':memory:', now = () => new Date(), sa
     CREATE TABLE IF NOT EXISTS audit (id TEXT PRIMARY KEY,actorId TEXT,action TEXT NOT NULL,payload TEXT NOT NULL,createdAt TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS requests (userId TEXT NOT NULL,requestId TEXT NOT NULL,action TEXT NOT NULL,payload TEXT NOT NULL,result TEXT NOT NULL,PRIMARY KEY(userId,requestId));
     CREATE TABLE IF NOT EXISTS provider_events (eventKey TEXT PRIMARY KEY,kind TEXT NOT NULL,transactionId TEXT NOT NULL,amountCents INTEGER NOT NULL,status TEXT NOT NULL,createdAt TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS cycle_pauses (id TEXT PRIMARY KEY,scope TEXT NOT NULL,userId TEXT,startsAt TEXT NOT NULL,endsAt TEXT NOT NULL,reason TEXT NOT NULL,createdBy TEXT,createdAt TEXT NOT NULL,resumedAt TEXT,resumedBy TEXT);
+    CREATE TABLE IF NOT EXISTS compensations (id TEXT PRIMARY KEY,userId TEXT NOT NULL,withdrawalId TEXT,packageId TEXT,kind TEXT NOT NULL,amountCents INTEGER NOT NULL,remainingCents INTEGER NOT NULL,releaseAt TEXT,status TEXT NOT NULL,reason TEXT NOT NULL,createdBy TEXT,createdAt TEXT NOT NULL,settledAt TEXT);
+    CREATE INDEX IF NOT EXISTS cycle_pauses_window ON cycle_pauses(scope,userId,endsAt);
+    CREATE INDEX IF NOT EXISTS compensations_user ON compensations(userId,status);
     CREATE INDEX IF NOT EXISTS ledger_user ON ledger(userId,wallet);
     CREATE INDEX IF NOT EXISTS packages_due ON packages(status,nextAccrualAt);
     CREATE INDEX IF NOT EXISTS packages_user ON packages(userId,status);
@@ -139,6 +146,65 @@ export function createEngine({ filename = ':memory:', now = () => new Date(), sa
     if (balance(userId,wallet) < amount) error('Saldo disponível insuficiente.');
     entry(userId,kind,wallet,-amount,key,description,at);
   };
+  // ---- Ciclo ativo, pausas e conciliacao -----------------------------------
+  // Os instantes do ciclo (proximo credito, liberacao) sao gravados em "tempo
+  // ativo" (ativacao + 24 h ou ativacao + 144 h de ciclo corrido). A pausa
+  // congela esse relogio: o horario real e o instante ativo acrescido das
+  // pausas aplicaveis. As pausas sobrepostas sao unidas antes da soma, para o
+  // tempo em comum ser contado uma unica vez.
+  const pauseRows = () => {
+    try { return all('SELECT * FROM cycle_pauses ORDER BY startsAt,id'); } catch { return []; }
+  };
+  function pauseWindows(rows, userId) {
+    const intervals = rows
+      .filter(row => (row.scope === 'all' || row.userId === userId) && Number(new Date(row.endsAt)) > Number(new Date(row.startsAt)))
+      .map(row => [Number(new Date(row.startsAt)), Number(new Date(row.endsAt))])
+      .sort((a,b) => a[0] - b[0]);
+    const merged = [];
+    for (const [start,end] of intervals) {
+      const last = merged[merged.length-1];
+      if (last && start <= last[1]) last[1] = Math.max(last[1], end);
+      else merged.push([start,end]);
+    }
+    return merged;
+  }
+  function wallForActive(activation, activeMs, windows) {
+    let paused = 0, cursor = activation;
+    for (const [start,end] of windows) {
+      if (end <= cursor) continue;
+      const from = Math.max(start, cursor);
+      if ((from - activation) - paused >= activeMs) break;
+      paused += end - from;
+      cursor = end;
+    }
+    return activation + activeMs + paused;
+  }
+  const windowAt = (windows, at) => windows.find(([start,end]) => start <= at && at < end) || null;
+  const cycleFor = (activation, nominal) => Math.max(1, Math.ceil((nominal - activation) / CYCLE));
+  const cycleRelease = (activation, nominal) => activation + cycleFor(activation, nominal) * CYCLE;
+  const nextCycleRelease = (activation, windows, at) => {
+    let cycle = Math.max(1, Math.floor((at - activation) / CYCLE) + 1);
+    while (wallForActive(activation, cycle * CYCLE, windows) <= at && cycle < 100000) cycle++;
+    return activation + cycle * CYCLE;
+  };
+  const displayedRelease = (activation, nominal, windows) => iso(wallForActive(activation, nominal - activation, windows));
+  // Saldo a compensar: cada liberacao paga primeiro a parcela indevida.
+  function applyDueCompensations(userId, at) {
+    let rows;
+    try { rows = all("SELECT * FROM compensations WHERE userId=? AND status='open' AND kind='early_income' AND (releaseAt IS NULL OR releaseAt<=?) ORDER BY createdAt,id", userId, iso(at)); } catch { return 0; }
+    let applied = 0;
+    for (const row of rows) {
+      const available = balance(userId,'dividends');
+      const amount = Math.min(Number(row.remainingCents), Math.max(0, available));
+      if (amount <= 0) continue;
+      entry(userId,'compensation','dividends',-amount,'compensation:'+row.id+':'+row.remainingCents,'Compensação de saque pago · Pix '+String(row.withdrawalId||'').slice(0,8),at);
+      const remaining = Number(row.remainingCents) - amount;
+      run('UPDATE compensations SET remainingCents=?,status=?,settledAt=? WHERE id=?',remaining,remaining===0?'settled':'open',remaining===0?iso(at):null,row.id);
+      audit(null,'compensation_applied',{compensationId:row.id,userId,amountCents:amount,remainingCents:remaining},at);
+      applied += amount;
+    }
+    return applied;
+  }
   const productSeeds = [['alpine','Alpine',4000,260],['audi','Audi',8000,280],['williams','Williams',16000,300],['aston-martin','Aston Martin',32000,320],['red-bull','Red Bull Racing',64000,340],['mercedes','Mercedes',128000,360],['mclaren','McLaren',256000,380],['ferrari','Ferrari',512000,400]];
   for(const p of productSeeds) run('INSERT OR IGNORE INTO products(id,name,priceCents,dailyRateBps) VALUES (?,?,?,?)',...p);
 
@@ -205,29 +271,50 @@ export function createEngine({ filename = ':memory:', now = () => new Date(), sa
     run('INSERT INTO commissions VALUES (?,?,?,?,?,?,?,?,?,?,?,?)',randomUUID(),receiverId,source.id,kind,level,requested,paid,requested-paid,fraction,reason,key,iso(at));
     if(paid) entry(receiverId,kind,'team',paid,key,kind==='direct'?'Bônus de indicação direta':'Comissão unilevel nível '+level,at);
   }
+  function purchaseCommissions(pkg,parentId,at) {
+    // Comissao unica por compra confirmada, sobre o valor efetivamente pago.
+    // Creditos diarios e liberacoes de ciclo nao geram comissao.
+    const rates=[1000,800,600,400,200,100];
+    let ancestor=parentId;
+    for(let level=1;ancestor && level<=rates.length;level++) {
+      commission(ancestor,pkg,pkg.paidCents,rates[level-1],level===1?'direct':'unilevel',level,'purchase:'+pkg.id+':'+level,at);
+      ancestor=requireUser(ancestor).parentId;
+    }
+  }
   function activate(userId,snapshot,paymentSource,at,key) {
     const id=randomUUID(), time=Number(new Date(at));
     const voucher=paymentSource==='voucher';
     const storedSource=voucher?'purchase':paymentSource;
     const paidCents=voucher?1:snapshot.paidCents;
     const discountBps=voucher?VOUCHER_DISCOUNT_BPS:snapshot.discountBps;
-    run('INSERT INTO packages VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',id,userId,snapshot.id,snapshot.name,snapshot.priceCents,paidCents,snapshot.dailyRateBps,discountBps,snapshot.priceCents*2,0,'active',iso(time),iso(time+DAY),iso(time+5*DAY),storedSource);
+    run('INSERT INTO packages VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',id,userId,snapshot.id,snapshot.name,snapshot.priceCents,paidCents,snapshot.dailyRateBps,discountBps,snapshot.priceCents*2,0,'active',iso(time),iso(time+DAY),iso(time+CYCLE),storedSource);
     const pkg=one('SELECT * FROM packages WHERE id=?',id);
     const parent=requireUser(userId).parentId;
-    if(parent && !voucher) commission(parent,pkg,pkg.priceCents,1000,'direct',1,'direct:'+id,at);
+    if(parent && !voucher) purchaseCommissions(pkg,parent,at);
     audit(userId,'package_activated',{packageId:id,paymentSource:voucher?'voucher':storedSource,request:key},at);
     return {...pkg,voucher};
   }
-  function releaseDue(at) {
-    const accruals=all('SELECT * FROM accruals WHERE released=0 AND releaseAt<=? ORDER BY releaseAt,id',iso(at));
-    for(const a of accruals) {
-      entry(a.userId,'release','blocked',-a.amountCents,'release:'+a.id,'Liberação do ciclo de cinco dias',a.releaseAt,'dividends');
-      entry(a.userId,'release','dividends',a.amountCents,'release:'+a.id,'Dividendo liberado para uso',a.releaseAt,'blocked');
+  function releaseDue(at, pauses) {
+    const limit=Number(at);
+    const touched=new Set();
+    for(const a of all('SELECT * FROM accruals WHERE released=0 ORDER BY releaseAt,id')) {
+      const pkg=one('SELECT activatedAt FROM packages WHERE id=?',a.packageId);
+      if(!pkg) continue;
+      const activation=Number(new Date(pkg.activatedAt));
+      const windows=pauseWindows(pauses,a.userId);
+      const nominal=cycleRelease(activation,Number(new Date(a.createdAt)));
+      const effective=wallForActive(activation,nominal-activation,windows);
+      if(effective>limit) continue;
+      if(Number(a.amountCents)>0) {
+        entry(a.userId,'release','blocked',-a.amountCents,'release:'+a.id,'Liberação do ciclo de seis dias',new Date(effective),'dividends');
+        entry(a.userId,'release','dividends',a.amountCents,'release:'+a.id,'Rendimento liberado para uso',new Date(effective),'blocked');
+      }
       run('UPDATE accruals SET released=1 WHERE id=?',a.id);
+      touched.add(a.userId);
     }
+    for(const userId of touched) applyDueCompensations(userId,at);
   }
-  // Conservative upper bound: commissions can close packages earlier, never later.
-  // Include existing releases and reserve one release for every new accrual.
+  // Conservative upper bound: pauses only delay events, never create them.
   function validateDueWork(end) {
     let work=Number(one('SELECT COUNT(*) AS n FROM accruals WHERE released=0 AND releaseAt<=?',iso(end)).n);
     if(work>maxDueEvents) error('Limite de processamento atingido; diminua o avanço de tempo.',409);
@@ -241,34 +328,38 @@ export function createEngine({ filename = ':memory:', now = () => new Date(), sa
   }
   function processDue() {
     return transaction(() => {
-      const end=clock(); let count=0;
+      const end=clock(), limit=Number(end);
+      const pauses=pauseRows();
+      let count=0;
       validateDueWork(end);
-      while(true) {
-        const pkg=one("SELECT * FROM packages WHERE status='active' AND nextAccrualAt<=? ORDER BY nextAccrualAt,id LIMIT 1",iso(end));
-        if(!pkg) break;
-        const due=Number(new Date(pkg.nextAccrualAt)), key='dividend:'+pkg.id+':'+pkg.nextAccrualAt;
-        const nominal=Math.floor(pkg.priceCents*pkg.dailyRateBps/10000);
-        const paid=consumeCap(pkg,nominal,'dividend',key,due);
+      for(const pkg of all("SELECT * FROM packages WHERE status='active' AND nextAccrualAt<=? ORDER BY nextAccrualAt,id",iso(end))) {
         const activation=Number(new Date(pkg.activatedAt));
-        const cycle=Math.ceil((due-activation)/(5*DAY));
-        const releaseAt=iso(activation+cycle*5*DAY);
-        run('INSERT INTO accruals VALUES (?,?,?,?,?,?,?,?)',randomUUID(),pkg.id,pkg.userId,paid,releaseAt,0,key,iso(due));
-        if(paid) entry(pkg.userId,'dividend','blocked',paid,key,'Dividendo diário de '+pkg.productName,due);
-        if(nominal>paid || (pkg.priceCents*pkg.dailyRateBps)%10000) audit(null,'dividend_remainder',{packageId:pkg.id,lostCents:nominal-paid,fractionNumerator:(pkg.priceCents*pkg.dailyRateBps)%10000},due);
-        let ancestor=isVoucherPackage(pkg)?null:requireUser(pkg.userId).parentId;
-        for(let level=1;ancestor && level<=6;level++) {
-          commission(ancestor,pkg,paid,[1000,800,600,400,200,100][level-1],'unilevel',level,key+':'+level,due);
-          ancestor=requireUser(ancestor).parentId;
+        const windows=pauseWindows(pauses,pkg.userId);
+        while(true) {
+          const current=one('SELECT * FROM packages WHERE id=?',pkg.id);
+          if(!current || current.status!=='active') break;
+          const due=Number(new Date(current.nextAccrualAt));
+          if(wallForActive(activation,due-activation,windows)>limit) break;
+          const key='dividend:'+pkg.id+':'+current.nextAccrualAt;
+          if(!one('SELECT id FROM accruals WHERE eventKey=?',key)) {
+            const nominal=Math.floor(current.priceCents*current.dailyRateBps/10000);
+            const paid=consumeCap(current,nominal,'dividend',key,new Date(due));
+            run('INSERT INTO accruals VALUES (?,?,?,?,?,?,?,?)',randomUUID(),pkg.id,pkg.userId,paid,iso(cycleRelease(activation,due)),0,key,iso(due));
+            if(paid) entry(pkg.userId,'dividend','blocked',paid,key,'Rendimento diário de '+current.productName,new Date(due));
+            if(nominal>paid || (current.priceCents*current.dailyRateBps)%10000) audit(null,'dividend_remainder',{packageId:pkg.id,lostCents:nominal-paid,fractionNumerator:(current.priceCents*current.dailyRateBps)%10000},new Date(due));
+            count++;
+          }
+          run('UPDATE packages SET nextAccrualAt=? WHERE id=?',iso(due+DAY),pkg.id);
         }
-        run('UPDATE packages SET nextAccrualAt=?,nextReleaseAt=? WHERE id=?',iso(due+DAY),iso(activation+(Math.floor((due-activation)/(5*DAY))+1)*5*DAY),pkg.id);
-        count++;
       }
-      releaseDue(end);
-      // Closed packages still retain an accurate pending release date.
-      for(const pkg of all('SELECT id,activatedAt FROM packages')) {
-        const pending=one('SELECT MIN(releaseAt) AS t FROM accruals WHERE packageId=? AND released=0',pkg.id)?.t;
-        const next=Number(new Date(pkg.activatedAt))+(Math.floor((Number(end)-Number(new Date(pkg.activatedAt)))/(5*DAY))+1)*5*DAY;
-        run('UPDATE packages SET nextReleaseAt=? WHERE id=?',pending || iso(next),pkg.id);
+      releaseDue(end,pauses);
+      // Data exibida de cada pacote: instante real da proxima liberacao.
+      for(const pkg of all('SELECT * FROM packages')) {
+        const activation=Number(new Date(pkg.activatedAt));
+        const windows=pauseWindows(pauses,pkg.userId);
+        const first=one('SELECT createdAt FROM accruals WHERE packageId=? AND released=0 ORDER BY createdAt,id LIMIT 1',pkg.id);
+        const nominal=first?cycleRelease(activation,Number(new Date(first.createdAt))):nextCycleRelease(activation,windows,limit);
+        run('UPDATE packages SET nextReleaseAt=? WHERE id=?',iso(wallForActive(activation,nominal-activation,windows)),pkg.id);
       }
       return {processed:count,now:iso(end)};
     });
@@ -464,6 +555,119 @@ export function createEngine({ filename = ':memory:', now = () => new Date(), sa
           if(balance(target.id,payload.wallet)+amount<0) error('Ajuste produziria saldo negativo.');
           entry(target.id,'admin_adjust',payload.wallet,amount,'adjust:'+randomUUID(),reason,at);result={ok:true};break;
         }
+        case 'admin_freeze_cycles': {
+          // Congela o relogio do ciclo: novos creditos e liberacoes pendentes
+          // param ate o fim do prazo (ou ate a retomada manual). Pausas que se
+          // sobrepoem contam o tempo em comum uma unica vez.
+          const scope=payload.scope==='all'?'all':payload.scope==='user'?'user':error('Escolha todos os usuários ou um usuário específico.');
+          const hours=integer(payload.hours,1,8760),reason=text(payload.reason,3,300);
+          let targetId=null;
+          if(scope==='user') {const target=requireUser(String(payload.userId||''));targetId=target.id;}
+          const id=randomUUID(), endsAt=new Date(Number(at)+hours*3600000);
+          run('INSERT INTO cycle_pauses VALUES (?,?,?,?,?,?,?,?,?,?)',id,scope,targetId,iso(at),iso(endsAt),reason,userId,iso(at),null,null);
+          audit(userId,'cycles_frozen',{pauseId:id,scope,target_user_id:targetId,hours,endsAt:iso(endsAt),reason},at);
+          result={...one('SELECT * FROM cycle_pauses WHERE id=?',id),now:iso(at)};break;
+        }
+        case 'admin_resume_cycles': {
+          const now=Number(at);
+          const rows=all('SELECT * FROM cycle_pauses ORDER BY startsAt');
+          const resume=rows.filter(row=>Number(new Date(row.endsAt))>now && (payload.pauseId?row.id===String(payload.pauseId):payload.scope?(payload.scope==='all'?row.scope==='all':row.scope==='user'&&row.userId===String(payload.userId)):false));
+          if(!resume.length) error('Nenhuma pausa ativa para retomar.',404);
+          for(const row of resume) {
+            run('UPDATE cycle_pauses SET endsAt=?,resumedAt=?,resumedBy=? WHERE id=?',iso(at),iso(at),userId,row.id);
+            audit(userId,'cycles_resumed',{pauseId:row.id,scope:row.scope,target_user_id:row.userId,reason:payload.reason?text(payload.reason,3,300):null},at);
+          }
+          result={resumed:resume.length,now:iso(at)};break;
+        }
+        case 'admin_reblock': {
+          // Devolve ao bloqueio a parcela liberada antes do prazo, preservando
+          // a data correta de liberacao do ciclo do pacote.
+          const target=requireUser(String(payload.targetUserId));
+          const pkg=one('SELECT * FROM packages WHERE id=? AND userId=?',String(payload.packageId),target.id);
+          if(!pkg) error('Pacote não encontrado para esta conta.',404);
+          const amount=integer(payload.amountCents,1,100000000),reason=text(payload.reason,3,300);
+          if(balance(target.id,'dividends')<amount) error('Saldo liberado insuficiente para voltar ao bloqueio.');
+          const activation=Number(new Date(pkg.activatedAt)),windows=pauseWindows(pauseRows(),target.id);
+          let cycle=Math.max(1,Math.floor((Number(at)-activation)/CYCLE)+1);
+          while(wallForActive(activation,cycle*CYCLE,windows)<=Number(at) && cycle<100000) cycle++;
+          const nominal=activation+cycle*CYCLE,key='reblock:'+randomUUID();
+          entry(target.id,'reblock','dividends',-amount,key,reason,at);
+          entry(target.id,'reblock','blocked',amount,key,reason,at);
+          run('INSERT INTO accruals VALUES (?,?,?,?,?,?,?,?)',randomUUID(),pkg.id,target.id,amount,iso(nominal),0,key,iso(nominal));
+          audit(userId,'early_release_reblocked',{subject_user_id:target.id,packageId:pkg.id,amountCents:amount,releaseAt:displayedRelease(activation,nominal,windows),reason},at);
+          result={amountCents:amount,packageId:pkg.id,releaseAt:displayedRelease(activation,nominal,windows)};break;
+        }
+        case 'admin_withdrawal_cancel': {
+          const w=one('SELECT * FROM withdrawals WHERE id=?',String(payload.withdrawalId));if(!w) error('Saque não encontrado.',404);
+          if(!['pending','approved'].includes(w.status)) error('Somente saque em aberto pode ser cancelado e devolvido.',409);
+          if(['submitting','unknown'].includes(w.providerState)) error('Status do Pix incerto: mantenha a reserva até conciliar.',409);
+          if(payload.pixCancelled!==true) error('Confirme o cancelamento do Pix no provedor antes de devolver o valor.');
+          const reason=text(payload.reason,3,300),key='cancel:'+w.id;
+          debit(w.userId,'reserved',w.grossCents,key,'withdraw_cancelled','Cancelamento de saque',at);
+          let releaseAt=null,packageId=null;
+          if(payload.destination==='blocked') {
+            const target=requireUser(w.userId);
+            const pkg=one('SELECT * FROM packages WHERE id=? AND userId=?',String(payload.packageId),target.id);
+            if(!pkg) error('Escolha o pacote que sustenta a liberação.');
+            const activation=Number(new Date(pkg.activatedAt)),windows=pauseWindows(pauseRows(),target.id);
+            let cycle=Math.max(1,Math.floor((Number(at)-activation)/CYCLE)+1);
+            while(wallForActive(activation,cycle*CYCLE,windows)<=Number(at) && cycle<100000) cycle++;
+            const nominal=activation+cycle*CYCLE;
+            packageId=pkg.id;releaseAt=displayedRelease(activation,nominal,windows);
+            entry(w.userId,'withdraw_cancelled','blocked',w.grossCents,key,'Devolução de saque cancelado ao bloqueio',at,'reserved');
+            run('INSERT INTO accruals VALUES (?,?,?,?,?,?,?,?)',randomUUID(),pkg.id,w.userId,w.grossCents,iso(nominal),0,key,iso(nominal));
+          } else entry(w.userId,'withdraw_cancelled',w.wallet,w.grossCents,key,'Devolução de saque cancelado',at,'reserved');
+          run("UPDATE withdrawals SET status='rejected',providerState='cancelled',providerStatus='CANCELLED',providerUpdatedAt=?,updatedAt=? WHERE id=?",iso(at),iso(at),w.id);
+          audit(userId,'withdrawal_cancelled_manual',{withdrawalId:w.id,subject_user_id:w.userId,grossCents:w.grossCents,destination:payload.destination==='blocked'?'blocked':w.wallet,releaseAt,packageId,reason},at);
+          result=one('SELECT * FROM withdrawals WHERE id=?',w.id);break;
+        }
+        case 'admin_compensation': {
+          // Registra somente a parcela indevida como saldo a compensar,
+          // vinculada ao Pix de saida ja pago.
+          const target=requireUser(String(payload.targetUserId));
+          const w=one('SELECT * FROM withdrawals WHERE id=? AND userId=?',String(payload.withdrawalId),target.id);
+          if(!w) error('Saque pago não encontrado para esta conta.',404);
+          if(w.status!=='paid') error('A compensação exige saque já pago.',409);
+          const amount=integer(payload.amountCents,1,w.grossCents),reason=text(payload.reason,3,300);
+          const kind=payload.kind==='commission'?'commission':'early_income';
+          let releaseAt=payload.releaseAt?iso(payload.releaseAt):null;
+          if(!releaseAt) {
+            const pauses=pauseRows();let best=null;
+            for(const pkg of all('SELECT * FROM packages WHERE userId=?',target.id)) {
+              const activation=Number(new Date(pkg.activatedAt)),windows=pauseWindows(pauses,pkg.userId);
+              const first=one('SELECT createdAt FROM accruals WHERE packageId=? AND released=0 ORDER BY createdAt,id LIMIT 1',pkg.id);
+              const nominal=first?cycleRelease(activation,Number(new Date(first.createdAt))):nextCycleRelease(activation,windows,Number(at));
+              const wall=wallForActive(activation,nominal-activation,windows);
+              if(wall>Number(at) && (!best||wall<best)) best=wall;
+            }
+            if(kind==='early_income' && !best) error('Sem liberação futura para vincular a compensação.');
+            releaseAt=best?iso(best):null;
+          }
+          const id=randomUUID();
+          run('INSERT INTO compensations VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)',id,target.id,w.id,payload.packageId?String(payload.packageId):null,kind,amount,amount,releaseAt,'open',reason,userId,iso(at),null);
+          audit(userId,'compensation_registered',{compensationId:id,subject_user_id:target.id,withdrawalId:w.id,amountCents:amount,kind,releaseAt,reason},at);
+          result=one('SELECT * FROM compensations WHERE id=?',id);break;
+        }
+        case 'admin_compensation_settle': {
+          const row=one('SELECT * FROM compensations WHERE id=?',String(payload.compensationId));
+          if(!row) error('Compensação não encontrada.',404);
+          if(row.status==='settled') {result=row;break;}
+          const reason=text(payload.reason,3,300);
+          run("UPDATE compensations SET status='reconciled',remainingCents=0,settledAt=? WHERE id=?",iso(at),row.id);
+          audit(userId,'compensation_reconciled',{compensationId:row.id,subject_user_id:row.userId,amountCents:row.remainingCents,reason},at);
+          result=one('SELECT * FROM compensations WHERE id=?',row.id);break;
+        }
+        case 'admin_reverse_commission': {
+          const c=one('SELECT * FROM commissions WHERE id=?',String(payload.commissionId));if(!c) error('Comissão não encontrada.',404);
+          if(Number(c.paidCents)<=0) error('Comissão sem valor creditado.');
+          const key='reversal:'+c.id;
+          if(one("SELECT id FROM ledger WHERE kind='commission_reversal' AND eventKey=?",key)) error('Comissão já estornada.',409);
+          if(balance(c.receiverId,'team')<Number(c.paidCents)) error('Saldo da Carteira Equipe insuficiente para estornar; registre a parcela como compensação.');
+          const reason=text(payload.reason,3,300);
+          entry(c.receiverId,'commission_reversal','team',-Number(c.paidCents),key,'Estorno de comissão · '+reason,at);
+          audit(userId,'commission_reversed',{commissionId:c.id,sourcePackageId:c.sourcePackageId,receiverId:c.receiverId,level:c.level,amountCents:Number(c.paidCents),reason},at);
+          result={ok:true,commissionId:c.id,amountCents:Number(c.paidCents)};break;
+        }
         case 'admin_tick': {
           if(!sandbox) error('Avanço do relógio indisponível neste ambiente.',403);
           const hours=integer(payload.advanceHours,1,8760);
@@ -600,15 +804,28 @@ export function createEngine({ filename = ':memory:', now = () => new Date(), sa
   const applyPixPayout=input=>applyProviderResult('withdrawals',input);
 
   function state(userId) {
-    const user=requireUser(userId), at=clock();
+    const user=requireUser(userId), at=clock(), limit=Number(at);
+    const pauses=pauseRows();
     const chargeView = c => ({...safeRecord(c),status:c.status==='pending'&&c.expiresAt<=iso(at)?'expired':c.status});
-    const packageView = p => {const pending=Number(one('SELECT COALESCE(SUM(amountCents),0) AS n FROM accruals WHERE packageId=? AND released=0',p.id).n);return {...p,voucher:isVoucherPackage(p),releasePending:pending>0,pendingReleaseCents:pending};};
+    const packageView = p => {
+      const activation=Number(new Date(p.activatedAt));
+      const windows=pauseWindows(pauses,p.userId);
+      const pending=Number(one('SELECT COALESCE(SUM(amountCents),0) AS n FROM accruals WHERE packageId=? AND released=0',p.id).n);
+      const first=one('SELECT createdAt FROM accruals WHERE packageId=? AND released=0 ORDER BY createdAt,id LIMIT 1',p.id);
+      const nominal=first?cycleRelease(activation,Number(new Date(first.createdAt))):nextCycleRelease(activation,windows,limit);
+      const activeWindow=windowAt(windows,limit);
+      return {...p,voucher:isVoucherPackage(p),releasePending:pending>0,pendingReleaseCents:pending,blockedCents:pending,
+        nextAccrualAt:p.status==='active'?iso(wallForActive(activation,Number(new Date(p.nextAccrualAt))-activation,windows)):p.nextAccrualAt,
+        nextReleaseAt:iso(wallForActive(activation,nominal-activation,windows)),
+        cyclePaused:Boolean(activeWindow),cycleResumeAt:activeWindow?iso(activeWindow[1]):null,cycleHours:CYCLE/3600000};
+    };
+    const userWindow=windowAt(pauseWindows(pauses,userId),limit);
     const members=all(`WITH RECURSIVE tree(id,depth) AS (SELECT id,1 FROM users WHERE parentId=? UNION ALL SELECT u.id,t.depth+1 FROM users u JOIN tree t ON u.parentId=t.id) SELECT u.id,u.name,u.phone,u.parentId,t.depth,EXISTS(SELECT 1 FROM packages p WHERE p.userId=u.id AND p.status='active') AS active FROM tree t JOIN users u ON u.id=t.id ORDER BY t.depth,u.createdAt`,userId).map(m=>({...m,active:Boolean(m.active)}));
     const dateKey = d => new Intl.DateTimeFormat('en-CA',{timeZone:'America/Sao_Paulo',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date(d));
     const today=dateKey(at), yesterday=dateKey(Number(at)-DAY), memberIds=new Set(members.map(m=>m.id));
     let todayCents=0,yesterdayCents=0;
     for(const p of all('SELECT userId,paidCents,activatedAt FROM packages')) if(memberIds.has(p.userId)) {const day=dateKey(p.activatedAt);if(day===today)todayCents+=p.paidCents;if(day===yesterday)yesterdayCents+=p.paidCents;}
-    const result={user:safeUser(user),sandbox,now:iso(at),communityLinks:communityLinks(),wallets:Object.fromEntries(['purchase','dividends','blocked','team','reserved'].map(w=>[w,balance(userId,w)])),products:all('SELECT * FROM products ORDER BY priceCents').map(p=>({...p,available:Boolean(p.available),comingSoon:isComingSoon(p.id)})),packages:all('SELECT * FROM packages WHERE userId=? ORDER BY activatedAt DESC,id',userId).map(packageView),ledger:all('SELECT * FROM ledger WHERE userId=? ORDER BY createdAt DESC,rowid DESC LIMIT 1000',userId),withdrawals:all('SELECT * FROM withdrawals WHERE userId=? ORDER BY createdAt DESC',userId).map(safeRecord),charges:all('SELECT * FROM charges WHERE userId=? ORDER BY createdAt DESC',userId).map(chargeView),tickets:all('SELECT * FROM tickets WHERE userId=? ORDER BY createdAt DESC',userId),network:{total:members.length,active:members.filter(m=>m.active).length,todayCents,yesterdayCents,members},commissions:all('SELECT * FROM commissions WHERE receiverId=? ORDER BY createdAt DESC LIMIT 1000',userId),provisionalRules:true};
+    const result={user:safeUser(user),sandbox,now:iso(at),cyclePause:{active:Boolean(userWindow),resumedAt:userWindow?iso(userWindow[1]):null,cycleHours:CYCLE/3600000},communityLinks:communityLinks(),wallets:Object.fromEntries(['purchase','dividends','blocked','team','reserved'].map(w=>[w,balance(userId,w)])),products:all('SELECT * FROM products ORDER BY priceCents').map(p=>({...p,available:Boolean(p.available),comingSoon:isComingSoon(p.id)})),packages:all('SELECT * FROM packages WHERE userId=? ORDER BY activatedAt DESC,id',userId).map(packageView),ledger:all('SELECT * FROM ledger WHERE userId=? ORDER BY createdAt DESC,rowid DESC LIMIT 1000',userId),withdrawals:all('SELECT * FROM withdrawals WHERE userId=? ORDER BY createdAt DESC',userId).map(safeRecord),charges:all('SELECT * FROM charges WHERE userId=? ORDER BY createdAt DESC',userId).map(chargeView),tickets:all('SELECT * FROM tickets WHERE userId=? ORDER BY createdAt DESC',userId),network:{total:members.length,active:members.filter(m=>m.active).length,todayCents,yesterdayCents,members},commissions:all('SELECT * FROM commissions WHERE receiverId=? ORDER BY createdAt DESC LIMIT 1000',userId),compensations:all('SELECT * FROM compensations WHERE userId=? ORDER BY createdAt DESC LIMIT 200',userId),provisionalRules:true};
     if(user.role==='admin') {
       const users=all('SELECT * FROM users ORDER BY createdAt').map(u=>({...safeUser(u),wallets:Object.fromEntries(['purchase','dividends','blocked','team','reserved'].map(w=>[w,balance(u.id,w)]))}));
       const packages=all('SELECT * FROM packages ORDER BY activatedAt DESC').map(packageView);
@@ -617,7 +834,7 @@ export function createEngine({ filename = ':memory:', now = () => new Date(), sa
       const todayPackages=packages.filter(p=>dateKey(p.activatedAt)===today);
       const todayWithdrawals=adminWithdrawals.filter(w=>dateKey(w.createdAt)===today);
       const pendingCharges=adminCharges.filter(c=>c.status==='pending');
-      result.admin={users,withdrawals:adminWithdrawals,tickets:all('SELECT t.*,u.name AS userName FROM tickets t JOIN users u ON u.id=t.userId ORDER BY t.createdAt DESC'),codes:all('SELECT c.*,(SELECT COUNT(*) FROM redemptions r WHERE r.codeId=c.id) AS uses FROM codes c ORDER BY createdAt DESC').map(c=>({...c,enabled:Boolean(c.enabled)})),audit:all('SELECT * FROM audit ORDER BY createdAt DESC,rowid DESC LIMIT 1000').map(a=>({...a,payload:JSON.parse(a.payload)})),metrics:{users:users.length,activeUsers:users.filter(u=>packages.some(p=>p.userId===u.id && p.status==='active')).length,packages:packages.length,purchasesCents:packages.reduce((s,p)=>s+p.paidCents,0),todayPurchasesCents:todayPackages.reduce((s,p)=>s+p.paidCents,0),todayPurchases:todayPackages.length,todayWithdrawalsCents:todayWithdrawals.reduce((s,w)=>s+w.grossCents,0),todayWithdrawals:todayWithdrawals.length,pendingCharges:pendingCharges.length,pendingChargesCents:pendingCharges.reduce((s,c)=>s+c.amountCents,0),pendingWithdrawals:one("SELECT COUNT(*) AS n FROM withdrawals WHERE status='pending'").n,paymentSources:all('SELECT paymentSource,SUM(paidCents) AS amountCents,COUNT(*) AS count FROM packages GROUP BY paymentSource')},packages,charges:adminCharges,commissions:all('SELECT * FROM commissions ORDER BY createdAt DESC LIMIT 1000'),capAllocations:all('SELECT * FROM cap_allocations ORDER BY createdAt DESC LIMIT 1000'),redemptions:all('SELECT * FROM redemptions ORDER BY createdAt DESC'),ledger:all('SELECT * FROM ledger ORDER BY createdAt DESC,rowid DESC LIMIT 1000')};
+      result.admin={users,withdrawals:adminWithdrawals,tickets:all('SELECT t.*,u.name AS userName FROM tickets t JOIN users u ON u.id=t.userId ORDER BY t.createdAt DESC'),codes:all('SELECT c.*,(SELECT COUNT(*) FROM redemptions r WHERE r.codeId=c.id) AS uses FROM codes c ORDER BY createdAt DESC').map(c=>({...c,enabled:Boolean(c.enabled)})),audit:all('SELECT * FROM audit ORDER BY createdAt DESC,rowid DESC LIMIT 1000').map(a=>({...a,payload:JSON.parse(a.payload)})),metrics:{users:users.length,activeUsers:users.filter(u=>packages.some(p=>p.userId===u.id && p.status==='active')).length,packages:packages.length,purchasesCents:packages.reduce((s,p)=>s+p.paidCents,0),todayPurchasesCents:todayPackages.reduce((s,p)=>s+p.paidCents,0),todayPurchases:todayPackages.length,todayWithdrawalsCents:todayWithdrawals.reduce((s,w)=>s+w.grossCents,0),todayWithdrawals:todayWithdrawals.length,pendingCharges:pendingCharges.length,pendingChargesCents:pendingCharges.reduce((s,c)=>s+c.amountCents,0),pendingWithdrawals:one("SELECT COUNT(*) AS n FROM withdrawals WHERE status='pending'").n,paymentSources:all('SELECT paymentSource,SUM(paidCents) AS amountCents,COUNT(*) AS count FROM packages GROUP BY paymentSource')},packages,charges:adminCharges,commissions:all("SELECT c.*,EXISTS(SELECT 1 FROM ledger l WHERE l.kind='commission_reversal' AND l.eventKey='reversal:'||c.id) AS reversed FROM commissions c ORDER BY c.createdAt DESC LIMIT 1000").map(c=>({...c,reversed:Boolean(c.reversed)})),capAllocations:all('SELECT * FROM cap_allocations ORDER BY createdAt DESC LIMIT 1000'),redemptions:all('SELECT * FROM redemptions ORDER BY createdAt DESC'),ledger:all('SELECT * FROM ledger ORDER BY createdAt DESC,rowid DESC LIMIT 1000'),cyclePauses:all('SELECT * FROM cycle_pauses ORDER BY startsAt DESC LIMIT 100').map(p=>({...p,active:Number(new Date(p.endsAt))>limit})),compensations:all("SELECT c.*,u.name AS targetName,COALESCE(w.cpf,'') AS withdrawalCpf FROM compensations c JOIN users u ON u.id=c.userId LEFT JOIN withdrawals w ON w.id=c.withdrawalId ORDER BY c.createdAt DESC LIMIT 200")};
     }
     return result;
   }
