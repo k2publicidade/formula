@@ -50,7 +50,8 @@ export function createApp({ dataDir, now, sandbox = true, pixClient = null, publ
   const hasAdmin = () => engine.hasAdmin();
   const sessionToken = req => (req.headers.cookie || '').split(';').map(s => s.trim()).find(s => s.startsWith('f1w_session='))?.slice(12);
   const cookie = token => `f1w_session=${token}; HttpOnly; SameSite=Strict; Path=/; Max-Age=${token ? 43200 : 0}${!sandbox || publicBase?.protocol==='https:' ? '; Secure' : ''}`;
-  const stateFor = async id => ({ ...await engine.state(id), backend, pixConfigured, payoutsEnabled });
+  const pixProvider = pixClient?.provider || null;
+  const stateFor = async id => ({ ...await engine.state(id), backend, pixConfigured, payoutsEnabled, pixProvider });
   const send = (res, status, data, headers = {}) => {
     res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store', ...headers });
     res.end(JSON.stringify(data));
@@ -125,7 +126,7 @@ export function createApp({ dataDir, now, sandbox = true, pixClient = null, publ
         if (requestOrigin && requestOrigin !== origin && requestOrigin !== publicBase?.origin) throw fail('Origem nao permitida.', 403);
         if (req.headers['sec-fetch-site'] === 'cross-site') throw fail('Origem nao permitida.', 403);
       }
-      if (path === '/api/health') {if(backend==='supabase')await engine.health();return send(res, 200, { ok: true, backend, sandbox, pixConfigured, payoutsEnabled });}
+      if (path === '/api/health') {if(backend==='supabase')await engine.health();return send(res, 200, { ok: true, backend, sandbox, pixConfigured, payoutsEnabled, pixProvider });}
       if (path === '/api/cron' && (req.method === 'POST' || req.method === 'GET')) {
         const secret = process.env.CRON_SECRET || '';
         if (!secret || req.headers.authorization !== `Bearer ${secret}`) throw fail('Nao autorizado.', 401);
@@ -187,7 +188,7 @@ export function createApp({ dataDir, now, sandbox = true, pixClient = null, publ
         const publicAuth=backend==='supabase'&&['/api/login','/api/register','/api/recover','/api/reset','/api/confirm'].includes(path);
         const userId = publicAuth?null:await auth.lookup(token);
         const user = userId ? safe(await engine.getUser(userId)) : null;
-        if (path === '/api/session' && req.method === 'GET') return send(res, 200, { user, backend, sandbox, pixConfigured, payoutsEnabled, needsSetup: backend==='sqlite' && !await hasAdmin() });
+        if (path === '/api/session' && req.method === 'GET') return send(res, 200, { user, backend, sandbox, pixConfigured, payoutsEnabled, pixProvider, needsSetup: backend==='sqlite' && !await hasAdmin() });
         if (req.method === 'POST') {
           attempts(req, path, path === '/api/login' ? 15 : 60);
           const payload = await body(req);
