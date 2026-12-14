@@ -60,9 +60,12 @@ gravar `provider='bspay'`; antes dela tudo funciona com o rótulo `2pp`.
 
 - **Saque exige IP liberado na BSPay.** A chamada de cashout responde
   `403 UNAUTHORIZED_IP` ("No IP whitelisted for this credential") até o IP do
-  servidor ser cadastrado no painel da BSPay. A Vercel usa IPs de saída
-  variáveis; para envio automático é preciso cadastrar os intervalos da Vercel
-  (ou usar Secure Compute/IP fixo) ou manter o saque sob aprovação manual.
+  servidor ser cadastrado no painel da BSPay. A Vercel **não publica** faixa de
+  saída e o plano atual é Hobby: não há IP fixo para cadastrar. Envio automático
+  só é possível com (a) Vercel Pro + Static IPs, cadastrando os IPs fixos no
+  painel da BSPay, ou (b) um host/proxy com IP fixo. Enquanto isso, o saque roda
+  no fluxo manual: admin aprova, paga pelo painel da BSPay com o CPF exibido e
+  marca como pago (o painel avisa isso na aba Saques).
 - A cobrança (cashin) não exige IP liberado.
 - A tarifa informada pela BSPay por cobrança PIX é debitada da conta da loja
   (no teste de R$ 1,00 a resposta trouxe `fee: 0.8`).
@@ -74,4 +77,4 @@ gravar `provider='bspay'`; antes dela tudo funciona com o rótulo `2pp`.
   do webhook, duplicidade, expiração, estorno e divergência de valor.
 - Credenciais reais conferidas em 14/12/2026: token 200, `GET /v2/account/balance`
   200 e `POST /v2/transactions/cashin` 200 (cobrança de R$ 1,00 não paga).
-  `POST /v2/transactions/cashout` respondeu `403 UNAUTHORIZED_IP`.
+  `POST /v2/transactions/cashout` respondeu `403 UNAUTHORIZED_IP` (credencial sem IP liberado).

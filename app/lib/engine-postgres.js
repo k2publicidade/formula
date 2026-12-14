@@ -137,10 +137,37 @@ export function createPostgresEngine({db, now = () => new Date(), sandbox = true
     } catch { cycleSupport = false; }
     return cycleSupport;
   }
-  const pauseRows = async () => cycleSupport ? await all('SELECT * FROM cycle_pauses ORDER BY startsAt,id') : [];
-  const requireCycleSupport = () => {
-    if (cycleSupport === false) error('Recurso indisponível: aplique a migration 014 no banco.', 503);
+  // Sem a migration 014 o registro (pausas e compensacoes) fica em settings,
+  // gravado dentro da mesma transacao sob o advisory lock do dominio. Com as
+  // tabelas instaladas o motor passa a usa-las automaticamente.
+  const settingJson = async key => {
+    const row = await one('SELECT value FROM settings WHERE key=?', key);
+    const value = row?.value;
+    return Array.isArray(value) ? value : null;
   };
+  const saveSettingJson = async (key, list) => {
+    await run('INSERT INTO settings(key,value) VALUES (?,?::jsonb) ON CONFLICT(key) DO UPDATE SET value=excluded.value', key, JSON.stringify(list));
+  };
+  const pauseRows = async () => {
+    if (cycleSupport) return await all('SELECT * FROM cycle_pauses ORDER BY startsAt,id');
+    const list = (await settingJson('cycle_pauses')) || [];
+    return list.filter(row => row && typeof row === 'object').sort((a, b) => String(a.startsAt).localeCompare(String(b.startsAt)));
+  };
+  const compensationRows = async (userId = null) => {
+    if (cycleSupport) {
+      return userId
+        ? await all('SELECT * FROM compensations WHERE userId=? ORDER BY createdAt DESC,id LIMIT 200', userId)
+        : await all('SELECT * FROM compensations ORDER BY createdAt DESC,id LIMIT 200');
+    }
+    const list = (await settingJson('compensations')) || [];
+    const filtered = userId ? list.filter(row => row?.userId === userId) : list;
+    return [...filtered].sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt))).slice(0, 200);
+  };
+  const saveCompensations = async list => {
+    if (cycleSupport) return;
+    await saveSettingJson('compensations', list);
+  };
+  const requireCycleSupport = () => {};
   const canonical = value => Array.isArray(value) ? value.map(canonical) : value && typeof value === 'object' ? Object.fromEntries(Object.keys(value).sort().map(k => [k, canonical(value[k])])) : value;
   async function provisionUser(authUser, input = {}) {
     if (!authUser?.id || !authUser.email_confirmed_at) error('Confirme seu email para acessar.', 403);
@@ -246,19 +273,39 @@ export function createPostgresEngine({db, now = () => new Date(), sandbox = true
     return best;
   }
   async function applyDueCompensations(userId, at) {
-    if (!cycleSupport) return 0;
-    const rows = await all("SELECT * FROM compensations WHERE userId=? AND status='open' AND kind='early_income' AND (releaseAt IS NULL OR releaseAt<=?) ORDER BY createdAt,id", userId, iso(at));
-    let applied = 0;
-    for (const row of rows) {
+    const due = row => row?.userId === userId && row.status === 'open' && row.kind === 'early_income' && (!row.releaseAt || row.releaseAt <= iso(at));
+    if (cycleSupport) {
+      const rows = await all("SELECT * FROM compensations WHERE userId=? AND status='open' AND kind='early_income' AND (releaseAt IS NULL OR releaseAt<=?) ORDER BY createdAt,id", userId, iso(at));
+      let applied = 0;
+      for (const row of rows) {
+        const available = await balance(userId, 'dividends');
+        const amount = Math.min(Number(row.remainingCents), Math.max(0, available));
+        if (amount <= 0) continue;
+        await entry(userId, 'compensation', 'dividends', -amount, 'compensation:' + row.id + ':' + row.remainingCents, 'Compensação de saque pago · Pix ' + String(row.withdrawalId || '').slice(0, 8), at);
+        const remaining = Number(row.remainingCents) - amount;
+        await run('UPDATE compensations SET remainingCents=?,status=?,settledAt=? WHERE id=?', remaining, remaining === 0 ? 'settled' : 'open', remaining === 0 ? iso(at) : null, row.id);
+        await audit(null, 'compensation_applied', {compensationId: row.id, userId, amountCents: amount, remainingCents: remaining}, at);
+        applied += amount;
+      }
+      return applied;
+    }
+    const list = (await settingJson('compensations')) || [];
+    const targets = list.filter(due).sort((a, b) => String(a.createdAt).localeCompare(String(b.createdAt)));
+    let applied = 0, changed = false;
+    for (const row of targets) {
       const available = await balance(userId, 'dividends');
       const amount = Math.min(Number(row.remainingCents), Math.max(0, available));
       if (amount <= 0) continue;
-      await entry(userId, 'compensation', 'dividends', -amount, 'compensation:' + row.id + ':' + row.remainingCents, 'Compensa\u00e7\u00e3o de saque pago \u00b7 Pix ' + String(row.withdrawalId || '').slice(0, 8), at);
+      await entry(userId, 'compensation', 'dividends', -amount, 'compensation:' + row.id + ':' + row.remainingCents, 'Compensação de saque pago · Pix ' + String(row.withdrawalId || '').slice(0, 8), at);
       const remaining = Number(row.remainingCents) - amount;
-      await run('UPDATE compensations SET remainingCents=?,status=?,settledAt=? WHERE id=?', remaining, remaining === 0 ? 'settled' : 'open', remaining === 0 ? iso(at) : null, row.id);
+      row.remainingCents = remaining;
+      row.status = remaining === 0 ? 'settled' : 'open';
+      row.settledAt = remaining === 0 ? iso(at) : null;
       await audit(null, 'compensation_applied', {compensationId: row.id, userId, amountCents: amount, remainingCents: remaining}, at);
       applied += amount;
+      changed = true;
     }
+    if (changed) await saveCompensations(list);
     return applied;
   }
   async function purchaseCommissions(source, receiverId, at) {
@@ -723,20 +770,38 @@ export function createPostgresEngine({db, now = () => new Date(), sandbox = true
               targetId = target.id;
             }
             const id = randomUUID(), endsAt = new Date(Number(at) + hours * 3600000);
-            await run('INSERT INTO cycle_pauses(id,scope,userId,startsAt,endsAt,reason,createdBy,createdAt,resumedAt,resumedBy) VALUES (?,?,?,?,?,?,?,?,?,?)', id, scope, targetId, iso(at), iso(endsAt), reason, userId, iso(at), null, null);
+            const pause = {id, scope, userId: targetId, startsAt: iso(at), endsAt: iso(endsAt), reason, createdBy: userId, createdAt: iso(at), resumedAt: null, resumedBy: null};
+            if (cycleSupport) {
+              await run('INSERT INTO cycle_pauses(id,scope,userId,startsAt,endsAt,reason,createdBy,createdAt,resumedAt,resumedBy) VALUES (?,?,?,?,?,?,?,?,?,?)', id, scope, targetId, iso(at), iso(endsAt), reason, userId, iso(at), null, null);
+            } else {
+              const list = (await settingJson('cycle_pauses')) || [];
+              list.push(pause);
+              await saveSettingJson('cycle_pauses', list);
+            }
             await audit(userId, 'cycles_frozen', {pauseId: id, scope, subject_user_id: targetId, hours, endsAt: iso(endsAt), reason}, at);
-            result = {...await one('SELECT * FROM cycle_pauses WHERE id=?', id), now: iso(at)};
+            result = {...pause, now: iso(at)};
             break;
           }
         case 'admin_resume_cycles':
           {
             requireCycleSupport();
             const now = Number(at);
-            const rows = await all('SELECT * FROM cycle_pauses ORDER BY startsAt');
+            const rows = await pauseRows();
             const resume = rows.filter(row => Number(new Date(row.endsAt)) > now && (payload.pauseId ? row.id === String(payload.pauseId) : payload.scope ? (payload.scope === 'all' ? row.scope === 'all' : row.scope === 'user' && row.userId === String(payload.userId)) : false));
             if (!resume.length) error('Nenhuma pausa ativa para retomar.', 404);
+            if (cycleSupport) {
+              for (const row of resume) {
+                await run('UPDATE cycle_pauses SET endsAt=?,resumedAt=?,resumedBy=? WHERE id=?', iso(at), iso(at), userId, row.id);
+              }
+            } else {
+              const list = (await settingJson('cycle_pauses')) || [];
+              const ids = new Set(resume.map(row => row.id));
+              for (const row of list) {
+                if (ids.has(row?.id)) { row.endsAt = iso(at); row.resumedAt = iso(at); row.resumedBy = userId; }
+              }
+              await saveSettingJson('cycle_pauses', list);
+            }
             for (const row of resume) {
-              await run('UPDATE cycle_pauses SET endsAt=?,resumedAt=?,resumedBy=? WHERE id=?', iso(at), iso(at), userId, row.id);
               await audit(userId, 'cycles_resumed', {pauseId: row.id, scope: row.scope, subject_user_id: row.userId, reason: payload.reason ? text(payload.reason, 3, 300) : null}, at);
             }
             result = {resumed: resume.length, now: iso(at)};
@@ -805,24 +870,46 @@ export function createPostgresEngine({db, now = () => new Date(), sandbox = true
               releaseAt = best ? iso(best) : null;
             }
             const id = randomUUID();
-            await run('INSERT INTO compensations(id,userId,withdrawalId,packageId,kind,amountCents,remainingCents,releaseAt,status,reason,createdBy,createdAt,settledAt) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)', id, target.id, w.id, payload.packageId ? String(payload.packageId) : null, kind, amount, amount, releaseAt, 'open', reason, userId, iso(at), null);
+            const row = {id, userId: target.id, withdrawalId: w.id, packageId: payload.packageId ? String(payload.packageId) : null, kind, amountCents: amount, remainingCents: amount, releaseAt, status: 'open', reason, createdBy: userId, createdAt: iso(at), settledAt: null};
+            if (cycleSupport) {
+              await run('INSERT INTO compensations(id,userId,withdrawalId,packageId,kind,amountCents,remainingCents,releaseAt,status,reason,createdBy,createdAt,settledAt) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)', id, target.id, w.id, row.packageId, kind, amount, amount, releaseAt, 'open', reason, userId, iso(at), null);
+              result = await one('SELECT * FROM compensations WHERE id=?', id);
+            } else {
+              const list = (await settingJson('compensations')) || [];
+              list.push(row);
+              await saveSettingJson('compensations', list);
+              result = row;
+            }
             await audit(userId, 'compensation_registered', {compensationId: id, subject_user_id: target.id, withdrawalId: w.id, amountCents: amount, kind, releaseAt, reason}, at);
-            result = await one('SELECT * FROM compensations WHERE id=?', id);
             break;
           }
         case 'admin_compensation_settle':
           {
             requireCycleSupport();
-            const row = await one('SELECT * FROM compensations WHERE id=?', String(payload.compensationId));
+            let row;
+            let list = null;
+            if (cycleSupport) {
+              row = await one('SELECT * FROM compensations WHERE id=?', String(payload.compensationId));
+            } else {
+              list = (await settingJson('compensations')) || [];
+              row = list.find(item => item?.id === String(payload.compensationId));
+            }
             if (!row) error('Compensação não encontrada.', 404);
             if (row.status === 'settled') {
               result = row;
               break;
             }
             const reason = text(payload.reason, 3, 300);
-            await run("UPDATE compensations SET status='reconciled',remainingCents=0,settledAt=? WHERE id=?", iso(at), row.id);
-            await audit(userId, 'compensation_reconciled', {compensationId: row.id, subject_user_id: row.userId, amountCents: row.remainingCents, reason}, at);
-            result = await one('SELECT * FROM compensations WHERE id=?', row.id);
+            const pendingCents = Number(row.remainingCents);
+            if (cycleSupport) {
+              await run("UPDATE compensations SET status='reconciled',remainingCents=0,settledAt=? WHERE id=?", iso(at), row.id);
+              result = await one('SELECT * FROM compensations WHERE id=?', row.id);
+            } else {
+              row.status = 'reconciled'; row.remainingCents = 0; row.settledAt = iso(at);
+              await saveCompensations(list);
+              result = row;
+            }
+            await audit(userId, 'compensation_reconciled', {compensationId: row.id, subject_user_id: row.userId, amountCents: pendingCents, reason}, at);
             break;
           }
         case 'admin_reverse_commission':
@@ -1105,7 +1192,7 @@ export function createPostgresEngine({db, now = () => new Date(), sandbox = true
         members
       },
       commissions: await all('SELECT * FROM commissions WHERE receiverId=? ORDER BY createdAt DESC LIMIT 1000', userId),
-      compensations: cycleSupport ? await all('SELECT * FROM compensations WHERE userId=? ORDER BY createdAt DESC LIMIT 200', userId) : [],
+      compensations: await compensationRows(userId),
       notifications: consolidated ? await all(`
         SELECT id,kind,description,createdAt FROM ledger WHERE userId=? AND (wallet<>'reserved' OR kind='withdraw_paid') AND kind IN ('deposit','purchase','dividend','unilevel','withdraw_reserve','withdraw_paid','withdraw_rejected')
         UNION ALL SELECT id,'registration','Novo cadastro por sua indicação',createdAt FROM users WHERE parentId=?
@@ -1159,9 +1246,16 @@ export function createPostgresEngine({db, now = () => new Date(), sandbox = true
         capAllocations: await all('SELECT * FROM cap_allocations ORDER BY createdAt DESC LIMIT 1000'),
         redemptions: await all('SELECT * FROM redemptions ORDER BY createdAt DESC'),
         ledger: await all('SELECT * FROM ledger ORDER BY createdAt DESC,rowid DESC LIMIT 1000'),
-        cyclePauses: cycleSupport ? (await all('SELECT * FROM cycle_pauses ORDER BY startsAt DESC LIMIT 100')).map(p => ({...p, active: Number(new Date(p.endsAt)) > limit})) : [],
-        compensations: cycleSupport ? await all("SELECT c.*,u.name AS targetName,COALESCE(w.cpf,'') AS withdrawalCpf FROM compensations c JOIN users u ON u.id=c.userId LEFT JOIN withdrawals w ON w.id=c.withdrawalId ORDER BY c.createdAt DESC LIMIT 200") : [],
-        cycleSupport
+        cyclePauses: (await pauseRows()).slice().sort((a, b) => String(b.startsAt).localeCompare(String(a.startsAt))).slice(0, 100).map(p => ({...p, active: Number(new Date(p.endsAt)) > limit})),
+        compensations: cycleSupport
+          ? await all("SELECT c.*,u.name AS targetName,COALESCE(w.cpf,'') AS withdrawalCpf FROM compensations c JOIN users u ON u.id=c.userId LEFT JOIN withdrawals w ON w.id=c.withdrawalId ORDER BY c.createdAt DESC LIMIT 200")
+          : (await compensationRows()).map(c => ({
+              ...c,
+              targetName: users.find(u => u.id === c.userId)?.name || null,
+              withdrawalCpf: adminWithdrawals.find(w => w.id === c.withdrawalId)?.cpf || ''
+            })),
+        cycleSupport: true,
+        cycleStorage: cycleSupport ? 'tables' : 'settings'
       };
     }
     return result;

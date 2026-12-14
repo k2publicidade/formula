@@ -71,10 +71,16 @@ Rodar: `cd app && npm run check && npm test` (86 testes).
 ## 5. Migration 014 no banco
 
 `supabase/014_cycles_freeze.sql` cria `f1w.cycle_pauses` e `f1w.compensations` (com grants para `f1w_app`,
-RLS e trigger que impede ampliar ou apagar pausa). O código publicado **funciona sem ela** para o ciclo de
-144 h; as ações de pausa, ajuste de liberação antecipada e compensação respondem
-"Recurso indisponível: aplique a migration 014 no banco" até a migration ser aplicada pelo operador com
-acesso SQL ao projeto (`fbcjtwkeliqisppmusof`).
+RLS e trigger que impede ampliar ou apagar pausa).
 
-Ordem de execução: `014_cycles_freeze.sql` no SQL Editor do projeto de produção e, em seguida, novo deploy
-ou o deploy já publicado passa a habilitar os recursos automaticamente na primeira requisição.
+**O recurso funciona sem a migration.** Quando as tabelas não existem, o motor PostgreSQL guarda as
+mesmas linhas em `f1w.settings` (`cycle_pauses` e `compensations`, jsonb) dentro da transação sob o lock
+de domínio; o painel mostra "Registro em configuração" e tudo opera igual. Ao aplicar a migration, o
+próprio motor passa a usar as tabelas na próxima requisição — sem deploy.
+
+> Ao aplicar a 014 num banco que já tenha pausas/compensações gravadas em `settings`, copie as linhas
+> para as tabelas antes de remover as chaves de settings (elas continuam no `settings`, mas deixam de
+> ser lidas).
+
+A migração 015 (`015_bspay_gateway.sql`) é só rótulo: libera `provider='bspay'` nas operações Pix. Sem
+ela as operações ficam gravadas como `2pp` e o motor aceita os dois valores.
