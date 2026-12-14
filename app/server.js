@@ -38,8 +38,10 @@ export function createApp({ dataDir, now, sandbox = true, pixClient = null, publ
   const engine = providedEngine || createEngine({ filename: resolve(dataDir, 'domain.sqlite'), sandbox, ...(now ? { now } : {}) });
   const auth = providedAuth || createAuth(resolve(dataDir, 'auth.sqlite'));
   const rates = new Map();
+  // Na Vercel req.socket pode vir nulo; o IP do cliente fica nos cabecalhos.
+  const clientIp = req => req.socket?.remoteAddress || String(req.headers['x-real-ip'] || String(req.headers['x-forwarded-for'] || '').split(',')[0] || '').trim() || 'unknown';
   const attempts = (req, scope, limit = 40) => {
-    const key = `${req.socket.remoteAddress}:${scope}`;
+    const key = `${clientIp(req)}:${scope}`;
     const time = Date.now();
     let entry = rates.get(key);
     if (!entry || time - entry.at > 60_000) rates.set(key, entry = { at: time, count: 0 });
@@ -138,7 +140,7 @@ export function createApp({ dataDir, now, sandbox = true, pixClient = null, publ
         const raw = await rawBody(req);
         // Cada provedor valida a origem do seu jeito: HMAC do 2PP ou IP fixo da BSPay.
         const verified = typeof pixClient.verifyWebhook === 'function'
-          ? pixClient.verifyWebhook({ headers: req.headers, rawBody: raw, remoteAddress: req.socket.remoteAddress })
+          ? pixClient.verifyWebhook({ headers: req.headers, rawBody: raw, remoteAddress: req.socket?.remoteAddress || '' })
           : (Boolean(webhookSecret) && verifyWebhookSignature({ headers: req.headers, rawBody: raw, secret: webhookSecret }));
         if (!verified) throw fail('Assinatura Pix invalida.', 401);
         const valid = kind === 'payment' ? await engine.verifyChargeWebhook(localId, callbackToken) : await engine.verifyWithdrawalWebhook(localId, callbackToken);
